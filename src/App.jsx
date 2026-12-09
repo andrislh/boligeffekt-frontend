@@ -561,7 +561,7 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
           </div>
           <Skala merke={merke}/>
           <div style={{fontSize:"0.7rem",color:C.muted,marginTop:12,lineHeight:1.5}}>
-            Estimat med normert Oslo-klima og Enovas arealavhengige karakterskala – ikke offisiell energiattest.
+            Estimat ut fra byggeår, areal og oppvarming. Ikke en offisiell energiattest.
           </div>
         </div>
 
@@ -789,7 +789,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                 )}
               </div>
               <div style={{fontSize:"0.78rem",color:C.muted,marginTop:14,lineHeight:1.5}}>
-                Estimat med normert Oslo-klima og Enovas arealavhengige karakterskala – ikke en offisiell energiattest.
+                Estimat ut fra byggeår, areal og oppvarming. Ikke en offisiell energiattest.
               </div>
             </div>
             <button className="be-btn-p" style={{...S.btnP,marginBottom:16}} onClick={() => { track("tiltak_viewed", { grade: resultat.merke.merke }); setSteg(1); }}>
@@ -1238,7 +1238,7 @@ function Forbehold({ resultat }) {
       {åpen && (
         <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.65,marginTop:10}}>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Dette er et estimat, ikke et offisielt energimerke.</strong> Offisiell energiattest registreres hos Enova – du kan lage den selv eller få hjelp av en energirådgiver. Karakter A krever i tillegg gjennomført tetthetskontroll.</p>
-          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> beregnes med normert Oslo-klima og arealavhengige karaktergrenser (Enovas skala for småhus/leiligheter) – slik det offisielle merket gjøres. Klimasonen du valgte påvirker kun kostnadsestimatet. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
+          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> regnes med samme klima for hele landet og karaktergrenser som avhenger av arealet. Vi bruker foreløpig skalaen fra før 2026, så det offisielle merket kan bli et annet. Klimasonen du valgte påvirker bare kostnadsestimatet. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Økonomien</strong> bruker strømpris {(resultat?.weightedCost ?? 1.4).toFixed(2).replace(".",",")} kr/kWh (SSB-nivå inkl. nettleie og avgifter), typiske håndverkerpriser og antar at tiltakene utføres fagmessig. Besparelser ved kombinasjon av tiltak er beregnet multiplikativt (tiltak overlapper – to tiltak på 20 % gir 36 %, ikke 40 %). Solcellegevinst antar ca. 7 kW anlegg og 0,90 kr/kWh verdi.</p>
           <p style={{margin:0}}><strong style={{color:C.navyDark}}>Enova-støtte</strong> (satser per juni 2026): 25 % av kostnad opp til makssats per tiltak, maks 100 000 kr per bolig 2025–2028. Kun helårsbolig – ikke fritidsbolig. Isolering/vinduer/dører krever byggesøknad før 1. juli 1997. Du må søke og få godkjenning FØR arbeidet starter. Sjekk alltid gjeldende vilkår på enova.no.</p>
         </div>
@@ -1655,15 +1655,14 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
 
               {/* E – Finansieringstips */}
               <div style={S.card}>
-                <div style={S.h2}>🏦 Finansieringstips</div>
+                <div style={S.h2}>Finansiering</div>
                 <div style={{display:"grid",gap:10}}>
                   {[
-                    { ikon:"🏦", tittel:"Grønt boliglån", tekst:"Mange banker tilbyr lavere rente ved energioppgradering til A eller B-merke. Sjekk med din bank – besparelsen kan være 0,2–0,5 % poeng i redusert rente." },
-                    { ikon:"🏠", tittel:"Husbanken grønt lån", tekst:<>Kan gi gunstig finansiering for energioppgradering av eldre boliger. <a href="https://www.husbanken.no" target="_blank" rel="noopener noreferrer" style={{color:C.navy,fontWeight:500}}>Les mer på husbanken.no →</a></> },
-                    { ikon:"🔧", tittel:"Kombiner tiltak for lavere kostnad", tekst:"Bestill flere tiltak hos samme håndverker – du reduserer riggkostnader og får ofte bedre totalpris. Mange tilbyr pakkepriser." },
+                    { tittel:"Grønt boliglån", tekst:"Flere banker, blant annet DNB og Nordea, har grønne boliglån med bedre vilkår når boligen har energimerke A eller B. Rabatten varierer, så sammenlign på finansportalen.no." },
+                    { tittel:"Husbanken", tekst:<>Husbanken har lån til oppgradering når du gjør boligen både mer energieffektiv og lettere å bo i. Du må ha en energivurdering først og søke før arbeidet starter. <a href="https://www.husbanken.no" target="_blank" rel="noopener noreferrer" style={{color:C.navy,fontWeight:500}}>Les mer på husbanken.no</a></> },
+                    { tittel:"Kombiner tiltak", tekst:"Bestill flere tiltak hos samme håndverker. Da sparer du rigg og kan få bedre totalpris." },
                   ].map(x=>(
-                    <div key={x.tittel} style={{display:"flex",gap:12,alignItems:"flex-start",padding:"12px 14px",background:C.section,borderRadius:12}}>
-                      <span style={{fontSize:"1.3rem",flexShrink:0}}>{x.ikon}</span>
+                    <div key={x.tittel} style={{padding:"12px 14px",background:C.section,borderRadius:12}}>
                       <div>
                         <div style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark,marginBottom:3}}>{x.tittel}</div>
                         <div style={{fontSize:"0.78rem",color:C.muted,lineHeight:1.55}}>{x.tekst}</div>
@@ -1808,18 +1807,17 @@ function KunnskapsHub() {
                   <div style={{fontSize:"0.72rem",color:C.navyDark,fontWeight:500,flexShrink:0,width:60,textAlign:"right"}}>{r.maks} kWh</div>
                 </div>
               ))}
-              <div style={{fontSize:"0.7rem",color:C.muted,marginTop:6}}>Tall i kWh/m²/år (levert energi) – eksempel for 120 m² bolig. Grensene er romsligere for små boliger og strengere for store.</div>
+              <div style={{fontSize:"0.7rem",color:C.muted,marginTop:6}}>Tall i kWh/m² per år for en bolig på 120 m². Grensene er romsligere for små boliger og strengere for store. Dette er skalaen fra før 2026, som BoligEffekt foreløpig bruker.</div>
             </div>
 
             <div style={{display:"grid",gap:10}}>
               {[
-                {ikon:"📐", tittel:"Hvordan beregnes energimerket?", tekst:"Energimerket beregnes ut fra boligens leverte energi per m² per år (NS 3031), med normert Oslo-klima og standardisert bruk – uansett hvor i landet boligen står. Karaktergrensene avhenger av boligens areal: for en bolig på 120 m² går grensen for B ved ca. 133 kWh/m², for en på 250 m² ved ca. 126 kWh/m²."},
-                {ikon:"💰", tittel:"Hvorfor betyr energimerket noe for boligverdien?", tekst:"Studier viser at boliger med energimerke A eller B kan selges for 3–8 % mer enn tilsvarende boliger med lavere merke. I tillegg gir godt energimerke tilgang til grønne boliglån med 0,2–0,5 % lavere rente."},
-                {ikon:"🤔", tittel:"Vanlige misforståelser", tekst:"Mange tror at nye vinduer alene gir A-merke – det stemmer ikke. Det er den totale varmebalansen som teller. En gammel enebolig med god varmepumpe og etterpolert tak kan slå en ny enebolig med dårlig oppvarming. Oppvarmingssystemet teller mye."},
-                {ikon:"🏛️", tittel:"Estimat vs. offisielt merke", tekst:"BoligEffekts merke er et estimat basert på statistiske data for byggeår og standard. Det offisielle energimerket (energiattesten) registreres hos Enova. Som boligeier kan du lage den selv på Enovas nettsider, eller få hjelp av en energirådgiver. Attesten er påkrevd ved salg og utleie."},
+                {tittel:"Hvordan regnes energimerket ut?", tekst:"Merket viser hvor mye energi boligen bruker per kvadratmeter i et vanlig år, regnet med standard bruk slik at boliger kan sammenlignes. Fra 1. januar 2026 gjelder en ny ordning. Strøm teller fullt, mens fjernvarme og biobrensel som ved og pellets teller mindre. Klimaet der boligen står er tatt med, men justert slik at boliger i hele landet kan sammenlignes. Grensen for hver bokstav avhenger av hvor stor boligen er."},
+                {tittel:"Betyr energimerket noe for boligprisen?", tekst:"Det er usikkert. En norsk studie fra 2017 (Olaussen, Oust og Solstad) fant ikke at energimerket i seg selv ga høyere salgspris. Det som er sikkert, er at et bedre merke betyr lavere strømregning. Flere banker, blant annet DNB og Nordea, har også grønne boliglån med bedre vilkår for boliger med merke A eller B."},
+                {tittel:"Vanlige misforståelser", tekst:"Nye vinduer alene gir sjelden A. Merket handler om hele boligen: hvor tett og godt isolert den er, og hvordan den varmes opp. Oppvarmingen betyr mye. En eldre enebolig med varmepumpe og etterisolert loft kan få bedre merke enn en nyere bolig som bare har panelovner."},
+                {tittel:"Estimat eller offisielt merke?", tekst:"BoligEffekt gir et estimat ut fra byggeår, areal og oppvarming. Vi bruker foreløpig karakterskalaen fra før 2026, så det offisielle merket kan bli et annet, særlig hvis du har fjernvarme, ved eller pellets. Det offisielle merket (energiattesten) lager du på Enovas nettsider, selv eller med hjelp fra en energirådgiver. Du må ha energiattest når du selger eller leier ut boligen."},
               ].map(x=>(
-                <div key={x.tittel} style={{display:"flex",gap:12,alignItems:"flex-start",padding:"11px 13px",background:C.section,borderRadius:12}}>
-                  <span style={{fontSize:"1.2rem",flexShrink:0}}>{x.ikon}</span>
+                <div key={x.tittel} style={{padding:"12px 14px",background:C.section,borderRadius:12}}>
                   <div>
                     <div style={{fontWeight:500,fontSize:"0.84rem",color:C.navyDark,marginBottom:3}}>{x.tittel}</div>
                     <div style={{fontSize:"0.77rem",color:C.muted,lineHeight:1.6}}>{x.tekst}</div>
