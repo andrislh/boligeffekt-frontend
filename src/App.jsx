@@ -352,7 +352,7 @@ function PlanStegForSteg({ resultat, valgTiltak }) {
           );
         })}
       </ol>
-      <p style={{fontSize:"0.8rem",color:C.muted,margin:"14px 0 0",lineHeight:1.5}}>Merket etter hvert steg er et estimat. Sjekk Enovas vilkår før du bestiller arbeidet.</p>
+      <p style={{fontSize:"0.8rem",color:C.muted,margin:"14px 0 0",lineHeight:1.5}}>Merket etter hvert steg er et estimat. Søk Enova før du bestiller arbeidet.</p>
     </div>
   );
 }
@@ -382,7 +382,7 @@ const STEG = [
 // DESIGN
 // ─────────────────────────────────────────────
 // Designretning 2.0 (unslop, retning A): varme nøytraler, én blå aksent, grønn kun for "positivt".
-const C = { bg:"#F7F4EE",white:"#FFFFFF",navy:"#1B3A5C",navyDark:"#1F1B16",navyMid:"#1B3A5C",green:"#157A3E",greenLight:"#157A3E",muted:"#5E554A",border:"rgba(31,27,22,0.08)",section:"#EFE9DF",gold:"#B45309" };
+const C = { bg:"#F7F4EE",white:"#FFFFFF",navy:"#1B3A5C",navyDark:"#1F1B16",navyMid:"#1B3A5C",green:"#157A3E",greenLight:"#8EDDAE",muted:"#5E554A",border:"rgba(31,27,22,0.08)",section:"#EFE9DF",gold:"#B45309" };
 const S = {
   app:    { minHeight:"100vh", background:`${C.bg}`, fontFamily:"'DM Sans','Segoe UI',system-ui,sans-serif", paddingBottom:60 },
   header: { background:C.bg, borderBottom:`1px solid ${C.border}`, padding:"14px 24px", display:"flex", alignItems:"center", gap:12, position:"sticky", top:0, zIndex:10, boxShadow:"none" },
@@ -424,8 +424,7 @@ function Header({ onBack, onHome }) {
 function Merke({ m, stor, reveal }) {
   const sz = stor ? 80 : 58;
   return (
-    <div className={`be-merke${reveal?" be-grade-reveal":""}`} style={{width:sz,height:sz,borderRadius:stor?22:15,background:m.farge,color:m.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:stor?"2.8rem":"1.9rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 8px 28px ${m.farge}70, 0 2px 8px ${m.farge}40`,flexShrink:0,position:"relative",overflow:"hidden"}}>
-      <div style={{position:"absolute",inset:0,background:"rgba(255 0%,transparent 55%)",borderRadius:"inherit",pointerEvents:"none"}}/>
+    <div className={`be-merke${reveal?" be-grade-reveal":""}`} style={{width:sz,height:sz,borderRadius:stor?16:12,background:m.farge,color:m.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:stor?"2.8rem":"1.9rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",boxShadow:"none",flexShrink:0,position:"relative",overflow:"hidden"}}>
       {m.merke}
     </div>
   );
@@ -833,13 +832,13 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                     {l:"Netto kostnad",       v:kr(netto),c:"rgba(255,255,255,0.8)"},
                   ].map(x=>(
                     <div key={x.l}>
-                      <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.5)",fontWeight:500,textTransform:"none",letterSpacing:"0.04em",marginBottom:3}}>{x.l}</div>
+                      <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.78)",fontWeight:500,textTransform:"none",letterSpacing:"0.04em",marginBottom:3}}>{x.l}</div>
                       <div style={{fontSize:"1.1rem",fontWeight:500,color:x.c}}>{x.v}</div>
                     </div>
                   ))}
                 </div>
                 <div style={{borderTop:"1px solid rgba(255,255,255,0.15)",paddingTop:12}}>
-                  <div style={{fontSize:"0.72rem",color:"rgba(255,255,255,0.5)",marginBottom:2}}>Besparelse over 10 år</div>
+                  <div style={{fontSize:"0.72rem",color:"rgba(255,255,255,0.78)",marginBottom:2}}>Besparelse over 10 år</div>
                   <div style={{fontSize:"1.3rem",fontWeight:500,color:C.greenLight}}>{(totBes*10).toLocaleString("no")} kr</div>
                 </div>
               </div>
@@ -922,24 +921,16 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
           <>
             <div style={S.card}>
               <div style={{textAlign:"center",padding:"20px 16px"}}>
-                <div style={{fontSize:"3rem",marginBottom:12}}>✅</div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.4rem",color:C.navyDark,marginBottom:8}}>Rapporten er sendt!</div>
+                                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.4rem",color:C.navyDark,marginBottom:8}}>Rapporten er sendt!</div>
                 <div style={{fontSize:"0.88rem",color:C.muted,lineHeight:1.7,marginBottom:20}}>
                   Din Oppgraderingsplan med {valgte.size} tiltak er sendt til <strong>{epost}</strong>.<br/>
                   Sjekk innboksen din – rapporten er klar til bruk.
                 </div>
-                <div style={{display:"grid",gap:10,marginBottom:20}}>
-                  {[
-                    {ikon:"📋",tekst:"Søknadstekst for Enova ligger klar i PDF-en"},
-                    {ikon:"💰",tekst:"Finansieringstips og grønne boliglån er inkludert"},
-                    {ikon:"🔨",tekst:"Husk: søk Enova-støtte FØR du bestiller håndverker"},
-                  ].map(x=>(
-                    <div key={x.ikon} style={{display:"flex",gap:10,alignItems:"center",padding:"10px 13px",background:C.section,borderRadius:10,textAlign:"left"}}>
-                      <span style={{fontSize:"1.1rem",flexShrink:0}}>{x.ikon}</span>
-                      <span style={{fontSize:"0.8rem",color:C.navyDark,fontWeight:500}}>{x.tekst}</span>
-                    </div>
+                <ul style={{listStyle:"none",margin:"0 0 20px",padding:0,display:"grid",gap:8,textAlign:"left"}}>
+                  {["Rapporten har en egen side med det du trenger til Enova-søknaden","Søk Enova før du bestiller håndverker. Fakturaene må være datert etter svaret fra Enova"].map(x=>(
+                    <li key={x} style={{padding:"10px 13px",background:C.section,borderRadius:10,fontSize:"0.86rem",color:C.navyDark}}>{x}</li>
                   ))}
-                </div>
+                </ul>
                 <button onClick={onNullstill} style={S.btnG}>Analyser en annen bolig →</button>
               </div>
             </div>
@@ -1411,7 +1402,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
               {[{v:totalStøtte.toLocaleString("no")+" kr",l:"Mulig Enova-støtte"},{v:totalBesparelse.toLocaleString("no")+" kr",l:"Estimert årsbesparelse"},{v:høy.length+" tiltak",l:"Høy prioritet"}].map(x=>(
                 <div key={x.l} style={{textAlign:"center"}}>
                   <div style={{fontSize:"1.25rem",fontWeight:500,color:C.greenLight}}>{x.v}</div>
-                  <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.5)",marginTop:2}}>{x.l}</div>
+                  <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.78)",marginTop:2}}>{x.l}</div>
                 </div>
               ))}
             </div>
@@ -1830,50 +1821,37 @@ function KunnskapsHub() {
 
             <div style={{textAlign:"center",fontSize:"0.7rem",color:"#bbb",marginBottom:14}}>Satser per juni 2026 · Maks 100 000 kr per bolig 2025–2028 · Kun helårsbolig (ikke fritidsbolig) · Søk FØR oppstart</div>
 
-            {/* Søknadssteg – steg 1 synlig, resten låst */}
-            <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark,marginBottom:10}}>Slik søker du Enova-støtte – steg for steg</div>
-            <div style={{display:"flex",gap:12,alignItems:"flex-start",marginBottom:12}}>
-              <div style={{width:24,height:24,borderRadius:"50%",background:C.navy,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.72rem",fontWeight:500,flexShrink:0}}>1</div>
-              <div>
-                <div style={{fontWeight:500,fontSize:"0.83rem",color:C.navyDark,marginBottom:2}}>Kontroller at du kvalifiserer</div>
-                <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.55}}>Tiltaket må gjelde din primærbolig. Du kan ikke ha startet arbeidet før søknaden er godkjent.</div>
-              </div>
-            </div>
-
-            {/* Blurred rest with overlay */}
-            <div style={{position:"relative",marginBottom:14}}>
-              <div style={{filter:"blur(3px)",userSelect:"none",pointerEvents:"none",opacity:0.5}}>
-                {[
-                  ["2","Innhent pristilbud","Få minst ett skriftlig tilbud fra godkjent installatør eller håndverker som dokumenterer tiltaket."],
-                  ["3","Søk på enova.no","Gå til enova.no/privat → velg ditt tiltak → fyll ut søknadsskjemaet. Ta vare på søknadsnummeret."],
-                ].map(([nr,tittel,tekst])=>(
-                  <div key={nr} style={{display:"flex",gap:12,alignItems:"flex-start",marginBottom:12}}>
-                    <div style={{width:24,height:24,borderRadius:"50%",background:C.navy,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.72rem",fontWeight:500,flexShrink:0}}>{nr}</div>
-                    <div>
-                      <div style={{fontWeight:500,fontSize:"0.83rem",color:C.navyDark,marginBottom:2}}>{tittel}</div>
-                      <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.55}}>{tekst}</div>
-                    </div>
+            {/* Søknadssteg. Tidligere var steg 2–3 låst bak betalingsmur; nå er alt gratis. */}
+            <div style={{fontWeight:500,fontSize:"0.95rem",color:C.navyDark,marginBottom:12}}>Slik søker du Enova-støtte</div>
+            <ol style={{listStyle:"none",margin:0,padding:0,display:"grid",gap:12}}>
+              {[
+                ["Sjekk at du kvalifiserer","Tiltaket må gjelde boligen du bor i (ikke fritidsbolig). Vinduer, dører og isolering krever byggesøknad før 1. juli 1997."],
+                ["Hent pristilbud","Få et skriftlig tilbud fra installatør eller håndverker, slik at du vet hva tiltaket koster."],
+                ["Søk før arbeidet starter","Søk på enova.no. Fakturaene må være datert etter at du har fått svar, og tilsagnet gjelder i seks måneder."],
+                ["Gjør tiltaket og send sluttrapport","Last opp fakturaene i Enovas portal. Støtten regnes ut fra de faktiske kostnadene og betales ut etterpå."],
+              ].map(([tittel,tekst],i)=>(
+                <li key={tittel} style={{display:"flex",gap:12,alignItems:"flex-start"}}>
+                  <span style={{width:24,height:24,borderRadius:12,background:C.navy,color:C.white,display:"inline-flex",alignItems:"center",justifyContent:"center",fontSize:"0.75rem",flexShrink:0,fontVariantNumeric:"tabular-nums"}}>{i+1}</span>
+                  <div>
+                    <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark,marginBottom:2}}>{tittel}</div>
+                    <div style={{fontSize:"0.84rem",color:C.muted,lineHeight:1.55}}>{tekst}</div>
                   </div>
-                ))}
-                <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark,margin:"16px 0 10px"}}>Vanlige spørsmål om Enova-støtte</div>
-                <div style={{border:`1px solid ${C.border}`,borderRadius:10,padding:"11px 14px",marginBottom:8}}>
-                  <div style={{fontWeight:500,fontSize:"0.81rem",color:C.navyDark,marginBottom:4}}>Kan jeg kombinere flere tiltak i én søknad?</div>
-                  <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.55}}>Ja, du kan søke om støtte til flere tiltak samtidig.</div>
-                </div>
-              </div>
-              <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
-                <div style={{background:C.white,borderRadius:14,padding:"16px 20px",boxShadow:"0 8px 32px rgba(27,58,92,0.13)",textAlign:"center",border:`1.5px solid ${C.green}40`,maxWidth:220}}>
-                  <div style={{fontSize:"1.3rem",marginBottom:6}}>🔒</div>
-                  <div style={{fontWeight:500,fontSize:"0.88rem",color:C.navyDark,marginBottom:4}}>Full guide i Energirapport</div>
-                  <div style={{fontSize:"0.73rem",color:C.muted,lineHeight:1.45}}>Komplett søknadsveiledning og FAQ følger med rapporten</div>
-                </div>
-              </div>
+                </li>
+              ))}
+            </ol>
+            <p style={{fontSize:"0.84rem",color:C.muted,lineHeight:1.55,margin:"14px 0 0"}}>
+              Analysen viser hvilke av tiltakene dine som gir støtte, og hvor mye. Rapporten du kan laste ned har en egen side med det du trenger til søknaden.
+            </p>
+            <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:16}}>
+              <button type="button" onClick={()=>window.scrollTo({top:0,behavior:"smooth"})}
+                style={{flex:"1 1 200px",minHeight:44,background:C.navy,color:C.white,border:"none",borderRadius:10,fontFamily:"inherit",fontWeight:500,fontSize:"0.92rem",cursor:"pointer"}}>
+                Se hva du kan få i støtte
+              </button>
+              <a href="https://www.enova.no/privat/alle-energitiltak/" target="_blank" rel="noopener noreferrer"
+                style={{flex:"1 1 200px",minHeight:44,display:"flex",alignItems:"center",justifyContent:"center",background:C.section,color:C.navyDark,border:`1px solid ${C.border}`,borderRadius:10,fontWeight:500,fontSize:"0.92rem",textDecoration:"none"}}>
+                Gå til enova.no
+              </a>
             </div>
-
-            <a href="https://www.enova.no/privat/alle-energitiltak/" target="_blank" rel="noopener noreferrer"
-              style={{display:"block",marginTop:14,textAlign:"center",background:`${C.green}`,color:C.white,borderRadius:10,padding:"12px",fontWeight:500,fontSize:"0.88rem",textDecoration:"none"}}>
-              Søk Enova-støtte på enova.no →
-            </a>
           </div>
         )}
 
