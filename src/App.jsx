@@ -214,9 +214,35 @@ export function beregnEnergi(input) {
   return { kwhPerM2: Q_levert, primærPerM2: Q_primær, totalKwh, oppvarmingKwh, areal,
            oppvLevertPerM2: Math.round(oppvLevert), fastLevertPerM2: Math.round(fastLevert),
            merke: merkeObj, merkePotensial: merkePot, bygData, klima, bolig, oppvData,
-           u_vegg, u_tak, u_vindu, lufttetthet, weightedCost,
+           u_vegg, u_tak, u_vindu, lufttetthet, weightedCost, fRom,
            strømkostnad: Math.round(totalKwh * weightedCost) };
 }
+// Varmepumper: virkningsgrad (SPF) og hvor stor del av varmebehovet de dekker.
+// Samme tall som SYSTEMFAKTOR over. Resten dekkes av dagens oppvarming.
+const VARMEPUMPE = {
+  varmepumpe_ll: { spf: 2.5, dekning: 0.60 },
+  varmepumpe_lv: { spf: 2.8, dekning: 0.70 },
+  bergvarme:     { spf: 3.5, dekning: 0.95 },
+};
+const STRØMPRIS = ENERGIKOST.direkte_el;
+
+// En varmepumpe endrer ikke varmebehovet, men hvor mye energi som må leveres for å dekke det.
+// Effekten avhenger derfor av dagens oppvarming: fra panelovner er gevinsten stor, fra
+// ved, olje eller en kombinasjon er den en annen. Gir andel spart levert oppvarmingsenergi
+// og årlig besparelse i kr. Returnerer null for tiltak som ikke er varmepumper.
+export function varmepumpeEffekt(id, resultat) {
+  const vp = VARMEPUMPE[id];
+  const fNå = resultat.fRom;
+  if (!vp || !fNå) return null;
+  const fNy = vp.dekning / vp.spf + (1 - vp.dekning) * fNå;
+  const kWh_pct = Math.max(0, 1 - fNy / fNå);
+  const oppvKwh = resultat.oppvarmingKwh || 0;
+  const kostNå = oppvKwh * resultat.weightedCost;
+  const nettoBehov = oppvKwh / fNå;
+  const kostEtter = vp.dekning * nettoBehov / vp.spf * STRØMPRIS + (1 - vp.dekning) * oppvKwh * resultat.weightedCost;
+  return { kWh_pct, besparelse_kr: Math.max(0, Math.round(kostNå - kostEtter)) };
+}
+
 export function beregnTiltak(resultat, input) {
   // Worse energy grade → more urgent → higher effective priority thresholds
   const gradeFaktor = { A: 0.6, B: 0.75, C: 0.9, D: 1.0, E: 1.4, F: 1.8, G: 2.2 }[resultat.merke.merke] || 1.0;
@@ -250,8 +276,11 @@ export function beregnTiltak(resultat, input) {
     // kWh_pct er andel av OPPVARMINGSBEHOVET (ikke totalforbruket) tiltaket sparer.
     // Solceller: fast produksjon (850 kWh/kWp, typisk 7 kW anlegg), verdsatt til
     // ~0,90 kr/kWh (blanding av egetbruk og plusskundesalg).
+    const vpEffekt = varmepumpeEffekt(t.id, resultat);
+    const kWh_pct  = vpEffekt ? vpEffekt.kWh_pct : t.kWh_pct;
     const besparelse_kr = t.id === "solceller"
       ? Math.round(7 * 850 * 0.90)
+      : vpEffekt ? vpEffekt.besparelse_kr
       : Math.round((resultat.oppvarmingKwh || 0) * t.kWh_pct * resultat.weightedCost);
     const kostnad_snitt = Math.round((t.kostnad_min + t.kostnad_max) / 2);
     // Estimert Enova-støtte: Enova gir 25 % av kostnaden opp til makssatsen.
@@ -264,7 +293,7 @@ export function beregnTiltak(resultat, input) {
     const tilbake       = besparelse_kr > 0 ? Math.round(netto / besparelse_kr) : 99;
     const effTerskel    = Math.round(t.prioritet_terskel * gradeFaktor);
     const prioritet     = tilbake <= effTerskel ? "høy" : tilbake <= effTerskel * 1.8 ? "middels" : "lav";
-    return { ...t, støtte_min, støtte_max, enovaMerknad, besparelse_kr, støtte_snitt, kostnad_snitt, netto, tilbakebetaling: tilbake, prioritet };
+    return { ...t, kWh_pct, støtte_min, støtte_max, enovaMerknad, besparelse_kr, støtte_snitt, kostnad_snitt, netto, tilbakebetaling: tilbake, prioritet };
   }).sort((a, b) => a.tilbakebetaling - b.tilbakebetaling);
 
   // Marker topp 3 som "anbefalt": balanserer kWh-besparelse (karakter + strøm)
@@ -352,7 +381,10 @@ function PlanStegForSteg({ resultat, valgTiltak }) {
           );
         })}
       </ol>
-      <p style={{fontSize:"0.8rem",color:C.muted,margin:"14px 0 0",lineHeight:1.5}}>Merket etter hvert steg er et estimat. Søk Enova før du bestiller arbeidet.</p>
+      <p style={{fontSize:"0.8rem",color:C.muted,margin:"14px 0 0",lineHeight:1.5}}>
+        Merket etter hvert steg er et estimat. Søk Enova før du bestiller arbeidet.
+        {steg.some(t => VARMEPUMPE[t.id]) && " Energimerket regnes ut fra hvor mye energi boligen kjøper. En varmepumpe kan derfor flytte merket mye, selv om huset ikke blir tettere."}
+      </p>
     </div>
   );
 }

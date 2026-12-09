@@ -1,7 +1,7 @@
 // @vercel/analytics leveres som ESM og kan ikke lastes av Jest i CRA – den trengs ikke i testene.
 jest.mock("@vercel/analytics", () => ({ track: jest.fn() }));
 
-import { beregnEnergi, beregnTiltak, karakterFor, planSteg } from "./App";
+import { beregnEnergi, beregnTiltak, karakterFor, planSteg, varmepumpeEffekt } from "./App";
 
 // Referanseboliger. Disse testene låser dagens modell, slik at en endring i
 // beregningen må gjøres bevisst (oppdater forventningen og skriv hvorfor).
@@ -72,6 +72,33 @@ describe("Enova-regler", () => {
     const vp = tiltak.filter(t => t.anbefalt && ["varmepumpe_ll", "varmepumpe_lv", "bergvarme"].includes(t.id));
     expect(vp.length).toBeLessThanOrEqual(1);
     expect(tiltak.filter(t => t.anbefalt).length).toBe(3);
+  });
+});
+
+describe("varmepumper", () => {
+  const finn = (tiltak, id) => tiltak.find(t => t.id === id);
+
+  test("fra panelovner gir samme effekt som de faste tallene modellen brukte før", () => {
+    const { tiltak } = analyse(bolig());
+    expect(finn(tiltak, "varmepumpe_ll").kWh_pct).toBeCloseTo(0.36, 2);
+    expect(finn(tiltak, "varmepumpe_lv").kWh_pct).toBeCloseTo(0.45, 2);
+    // Bergvarme: 95 % dekning med SPF 3,5 → 1 − (0,95/3,5 + 0,05) ≈ 0,68
+    expect(finn(tiltak, "bergvarme").kWh_pct).toBeCloseTo(0.679, 2);
+  });
+
+  test("effekten avhenger av dagens oppvarming", () => {
+    const panel = analyse(bolig()).tiltak;
+    const fjernvarme = analyse(bolig({ oppvarming: "fjernvarme" })).tiltak;
+    // Fjernvarme er billigere enn strøm, så en varmepumpe sparer færre kroner
+    expect(finn(fjernvarme, "varmepumpe_ll").besparelse_kr).toBeLessThan(finn(panel, "varmepumpe_ll").besparelse_kr);
+    // Vedfyring har lav virkningsgrad, så andelen spart levert energi blir større
+    const ved = analyse(bolig({ oppvarming: "ved_pellets" })).tiltak;
+    expect(finn(ved, "varmepumpe_ll").kWh_pct).toBeGreaterThan(finn(panel, "varmepumpe_ll").kWh_pct);
+  });
+
+  test("gamle resultater uten systemfaktor bruker de faste tallene", () => {
+    expect(varmepumpeEffekt("varmepumpe_ll", { oppvarmingKwh: 10000, weightedCost: 1.4 })).toBeNull();
+    expect(varmepumpeEffekt("isolering_loft", { fRom: 1, oppvarmingKwh: 10000, weightedCost: 1.4 })).toBeNull();
   });
 });
 
