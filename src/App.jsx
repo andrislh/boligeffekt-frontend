@@ -320,6 +320,13 @@ export function beregnTiltak(resultat, input) {
 // (raskest tilbakebetaling først) og regner ut energimerket etter hvert steg.
 // Samme modell som totalen i OppgraderingsFlow: tiltak overlapper multiplikativt
 // og virker bare på oppvarmingsdelen. Siste steg gir derfor samme merke som totalen.
+// "Velg alle" tar med alle tiltak, men bare varmepumpen som sparer mest
+export function velgAlleIder(tiltak) {
+  const vp = tiltak.filter(t => VARMEPUMPE[t.id]);
+  const beste = vp.reduce((a, b) => (!a || (b.besparelse_kr || 0) > (a.besparelse_kr || 0) ? b : a), null);
+  return tiltak.filter(t => !VARMEPUMPE[t.id] || t === beste).map(t => t.id);
+}
+
 export function planSteg(resultat, valgTiltak) {
   const fastDel = resultat.fastLevertPerM2 ?? 59;
   const oppvDel = resultat.oppvLevertPerM2 ?? Math.max(resultat.kwhPerM2 - fastDel, 10);
@@ -681,10 +688,14 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
   const nyKwhPerM2  = Math.round(fastDel + oppvDel * (1 - kwhPctTotal));
   const nyMerke     = karakterFor(nyKwhPerM2, resultat.areal);
 
+  // Et hus trenger bare én varmepumpe. Velger du en ny, fjernes den forrige,
+  // ellers ville besparelsen bli talt to ganger.
   function toggleTiltak(id) {
     setValgte(prev => {
       const ny = new Set(prev);
-      ny.has(id) ? ny.delete(id) : ny.add(id);
+      if (ny.has(id)) { ny.delete(id); return ny; }
+      if (VARMEPUMPE[id]) Object.keys(VARMEPUMPE).forEach(vp => ny.delete(vp));
+      ny.add(id);
       return ny;
     });
   }
@@ -794,9 +805,9 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
             <PlanStegForSteg resultat={resultat} valgTiltak={valgTiltak}/>
             <div style={S.card}>
               <div style={S.h2}>Juster tiltakene i planen</div>
-              <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene. Kryss av eller fjern for å endre planen over.</div>
+              <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene. Kryss av eller fjern for å endre planen over. Du kan velge én varmepumpe.</div>
               <div style={{display:"flex",gap:8,marginBottom:16}}>
-                <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set(resultat.tiltak.map(t => t.id)))}>Velg alle</button>
+                <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set(velgAlleIder(resultat.tiltak)))}>Velg alle</button>
                 <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set())}>Fjern alle</button>
               </div>
               {resultat.tiltak.map(t => {

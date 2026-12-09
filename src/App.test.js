@@ -1,7 +1,7 @@
 // @vercel/analytics leveres som ESM og kan ikke lastes av Jest i CRA – den trengs ikke i testene.
 jest.mock("@vercel/analytics", () => ({ track: jest.fn() }));
 
-import { beregnEnergi, beregnTiltak, karakterFor, planSteg, varmepumpeEffekt } from "./App";
+import { beregnEnergi, beregnTiltak, karakterFor, planSteg, varmepumpeEffekt, velgAlleIder } from "./App";
 
 // Referanseboliger. Disse testene låser dagens modell, slik at en endring i
 // beregningen må gjøres bevisst (oppdater forventningen og skriv hvorfor).
@@ -157,5 +157,20 @@ describe("brukerflyt", () => {
     expect(screen.getByRole("heading", { name: /Din plan fra [A-G] til [A-G]/ })).toBeInTheDocument();
     expect(screen.getByText("Juster tiltakene i planen")).toBeInTheDocument();
     jest.useRealTimers();
+  });
+});
+
+describe("bare én varmepumpe", () => {
+  test("Velg alle tar med bare varmepumpen som sparer mest", () => {
+    const tiltak = [
+      { id: "varmepumpe_ll", besparelse_kr: 11000 },
+      { id: "bergvarme", besparelse_kr: 19000 },
+      { id: "varmepumpe_lv", besparelse_kr: 15000 },
+      { id: "isolering_loft", besparelse_kr: 4000 },
+    ];
+    expect(velgAlleIder(tiltak).sort()).toEqual(["bergvarme", "isolering_loft"]);
+  });
+  test("uten varmepumper velges alt", () => {
+    expect(velgAlleIder([{ id: "vinduer" }, { id: "tetting" }])).toEqual(["vinduer", "tetting"]);
   });
 });
