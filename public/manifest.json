@@ -2,13 +2,13 @@
   "short_name": "BoligEffekt",
   "name": "BoligEffekt – Energianalyse for boligen din",
   "icons": [
-    { "src": "favicon.ico", "sizes": "64x64 32x32 24x24 16x16", "type": "image/x-icon" },
+    { "src": "favicon.ico", "sizes": "64x64 48x48 32x32 16x16", "type": "image/x-icon" },
     { "src": "logo192.png", "type": "image/png", "sizes": "192x192" },
     { "src": "logo512.png", "type": "image/png", "sizes": "512x512" }
   ],
   "start_url": ".",
   "display": "standalone",
   "theme_color": "#1b3a5c",
-  "background_color": "#F4F0E8",
+  "background_color": "#F7F4EE",
   "lang": "no"
 }
