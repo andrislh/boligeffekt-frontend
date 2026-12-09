@@ -287,6 +287,76 @@ export function beregnTiltak(resultat, input) {
   return resultatListe.map(t => ({ ...t, anbefalt: topp.includes(t.id) }));
 }
 
+// Plan steg for steg (designretning F): legger valgte tiltak på i rekkefølge
+// (raskest tilbakebetaling først) og regner ut energimerket etter hvert steg.
+// Samme modell som totalen i OppgraderingsFlow: tiltak overlapper multiplikativt
+// og virker bare på oppvarmingsdelen. Siste steg gir derfor samme merke som totalen.
+export function planSteg(resultat, valgTiltak) {
+  const fastDel = resultat.fastLevertPerM2 ?? 59;
+  const oppvDel = resultat.oppvLevertPerM2 ?? Math.max(resultat.kwhPerM2 - fastDel, 10);
+  let rest = 1;
+  return valgTiltak.map(t => {
+    rest *= 1 - (t.kWh_pct || 0);
+    const kwhEtter = Math.round(fastDel + oppvDel * rest);
+    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal) };
+  });
+}
+
+function PlanStegForSteg({ resultat, valgTiltak }) {
+  const steg = planSteg(resultat, valgTiltak);
+  if (steg.length === 0) return (
+    <div style={S.card}>
+      <div style={S.h2}>Din plan</div>
+      <div style={S.sub}>Velg minst ett tiltak under, så setter vi dem opp i riktig rekkefølge.</div>
+    </div>
+  );
+  const sluttMerke = steg[steg.length - 1].merkeEtter;
+  const kolonner = [{ etikett: "I dag", m: resultat.merke }, ...steg.map((t, i) => ({ etikett: `Etter steg ${i + 1}`, m: t.merkeEtter }))];
+  return (
+    <div style={S.card}>
+      <div style={S.tag}>Steg 2 av 3</div>
+      <h2 style={{...S.h1,fontSize:"clamp(1.4rem,4vw,1.9rem)",marginBottom:8}}>
+        Din plan fra {resultat.merke.merke} til {sluttMerke.merke}, i {steg.length} steg
+      </h2>
+      <p style={{...S.sub,margin:"0 0 20px"}}>Rekkefølgen starter med det som betaler seg raskest. Du kan ta ett steg om gangen.</p>
+      <div role="img" aria-label={`Energimerket går fra ${resultat.merke.merke} til ${sluttMerke.merke}`}
+        style={{display:"grid",gridTemplateColumns:`repeat(${kolonner.length},minmax(0,1fr))`,gap:6,marginBottom:20}}>
+        {kolonner.map(k => (
+          <div key={k.etikett}>
+            <div style={{fontSize:"0.74rem",color:C.muted,marginBottom:6,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{k.etikett}</div>
+            <div style={{height:10,borderRadius:5,background:k.m.farge}}/>
+            <div style={{marginTop:6,fontWeight:500,color:C.navyDark}}>{k.m.merke}</div>
+          </div>
+        ))}
+      </div>
+      <ol style={{listStyle:"none",margin:0,padding:0,display:"grid",gap:10}}>
+        {steg.map((t, i) => {
+          const forrige = i === 0 ? resultat.merke : steg[i - 1].merkeEtter;
+          const nyttMerke = t.merkeEtter.merke !== forrige.merke;
+          return (
+            <li key={t.id} style={{display:"flex",gap:14,padding:"16px",border:`1px solid ${C.border}`,borderRadius:12,background:C.white}}>
+              <span style={{width:28,height:28,borderRadius:14,background:C.navy,color:C.white,display:"inline-flex",alignItems:"center",justifyContent:"center",flexShrink:0,fontSize:"0.85rem",fontVariantNumeric:"tabular-nums"}}>{i + 1}</span>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{display:"flex",justifyContent:"space-between",gap:8,flexWrap:"wrap"}}>
+                  <span style={{fontWeight:500,color:C.navyDark}}>{t.navn}</span>
+                  <span style={{fontSize:"0.84rem",color:nyttMerke ? C.green : C.muted}}>{nyttMerke ? `Gir merke ${t.merkeEtter.merke}` : `Fortsatt ${t.merkeEtter.merke}`}</span>
+                </div>
+                <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(110px,1fr))",gap:"6px 12px",margin:"10px 0 0",fontSize:"0.84rem",fontVariantNumeric:"tabular-nums"}}>
+                  <div><dt style={{color:C.muted}}>Kostnad</dt><dd style={{margin:0,fontWeight:500}}>ca. {kr(t.kostnad_snitt)}</dd></div>
+                  <div><dt style={{color:C.muted}}>Enova</dt><dd style={{margin:0,fontWeight:500,color:t.støtte_snitt > 0 ? C.green : C.muted}}>{t.støtte_snitt > 0 ? `ca. ${kr(t.støtte_snitt)}` : "Ingen støtte"}</dd></div>
+                  <div><dt style={{color:C.muted}}>Sparer</dt><dd style={{margin:0,fontWeight:500}}>{kr(t.besparelse_kr)}/år</dd></div>
+                  <div><dt style={{color:C.muted}}>Betaler seg</dt><dd style={{margin:0,fontWeight:500}}>{t.tilbakebetaling >= 99 ? "–" : `${t.tilbakebetaling} år`}</dd></div>
+                </dl>
+              </div>
+            </li>
+          );
+        })}
+      </ol>
+      <p style={{fontSize:"0.8rem",color:C.muted,margin:"14px 0 0",lineHeight:1.5}}>Merket etter hvert steg er et estimat. Søk Enova før du bestiller arbeidet.</p>
+    </div>
+  );
+}
+
 // Session-lagring
 function lagreData(data) { try { sessionStorage.setItem("be_data", JSON.stringify(data)); } catch(_){} }
 function hentData()      { try { const r = sessionStorage.getItem("be_data"); return r ? JSON.parse(r) : null; } catch(_){ return null; } }
@@ -311,25 +381,26 @@ const STEG = [
 // ─────────────────────────────────────────────
 // DESIGN
 // ─────────────────────────────────────────────
-const C = { bg:"#F4F0E8",white:"#FFFFFF",navy:"#1B3A5C",navyDark:"#0D2238",navyMid:"#1E4A73",green:"#2AB55A",greenLight:"#3ECF6E",muted:"#7A8899",border:"rgba(27,58,92,0.09)",section:"#F0EDE5",gold:"#F0900D" };
+// Designretning 2.0 (unslop, retning A): varme nøytraler, én blå aksent, grønn kun for "positivt".
+const C = { bg:"#F7F4EE",white:"#FFFFFF",navy:"#1B3A5C",navyDark:"#1F1B16",navyMid:"#1B3A5C",green:"#157A3E",greenLight:"#8EDDAE",muted:"#5E554A",border:"rgba(31,27,22,0.08)",section:"#EFE9DF",gold:"#B45309" };
 const S = {
-  app:    { minHeight:"100vh", background:`linear-gradient(170deg,${C.bg} 0%,#E6F2EB 100%)`, fontFamily:"'DM Sans','Segoe UI',system-ui,sans-serif", paddingBottom:60 },
-  header: { background:"rgba(255,255,255,0.94)", backdropFilter:"blur(16px)", borderBottom:`1px solid ${C.border}`, padding:"14px 24px", display:"flex", alignItems:"center", gap:12, position:"sticky", top:0, zIndex:10, boxShadow:"0 1px 0 rgba(27,58,92,0.06)" },
-  logo:   { fontFamily:"'Fraunces',Georgia,serif", fontWeight:700, fontSize:"1.3rem", color:C.navyDark, letterSpacing:"-0.02em" },
+  app:    { minHeight:"100vh", background:`${C.bg}`, fontFamily:"'DM Sans','Segoe UI',system-ui,sans-serif", paddingBottom:60 },
+  header: { background:C.bg, borderBottom:`1px solid ${C.border}`, padding:"14px 24px", display:"flex", alignItems:"center", gap:12, position:"sticky", top:0, zIndex:10, boxShadow:"none" },
+  logo:   { fontFamily:"'DM Sans',system-ui,sans-serif", fontWeight:500, fontSize:"1.06rem", color:C.navyDark },
   wrap:   { maxWidth:640, margin:"0 auto", padding:"28px 18px" },
-  card:   { background:C.white, borderRadius:22, padding:"28px 24px", boxShadow:"0 2px 8px rgba(13,34,56,0.05), 0 8px 32px rgba(13,34,56,0.08)", border:`1px solid ${C.border}`, marginBottom:16 },
-  tag:    { fontSize:"0.7rem", fontWeight:800, letterSpacing:"0.12em", textTransform:"uppercase", color:C.green, marginBottom:8 },
-  h1:     { fontFamily:"'Fraunces',Georgia,serif", fontWeight:700, fontSize:"clamp(1.75rem,5vw,2.5rem)", color:C.navyDark, lineHeight:1.1, marginBottom:12 },
-  h2:     { fontFamily:"'Fraunces',Georgia,serif", fontWeight:600, fontSize:"1.25rem", color:C.navyDark, marginBottom:8 },
-  sub:    { fontSize:"0.88rem", color:C.muted, lineHeight:1.65 },
+  card:   { background:C.white, borderRadius:16, padding:"28px 24px", boxShadow:"0 1px 2px rgba(0,0,0,0.05)", border:`1px solid ${C.border}`, marginBottom:16 },
+  tag:    { fontSize:"0.82rem", fontWeight:500, letterSpacing:"0", textTransform:"none", color:C.muted, marginBottom:8 },
+  h1:     { fontFamily:"'Fraunces',Georgia,serif", fontWeight:400, fontSize:"clamp(1.75rem,5vw,2.5rem)", color:C.navyDark, lineHeight:1.15, letterSpacing:"-0.01em", marginBottom:12 },
+  h2:     { fontFamily:"'DM Sans',system-ui,sans-serif", fontWeight:500, fontSize:"1.15rem", color:C.navyDark, marginBottom:8 },
+  sub:    { fontSize:"0.94rem", color:C.muted, lineHeight:1.6 },
   prog:   { height:4, background:"rgba(27,58,92,0.10)", borderRadius:100, marginBottom:32, overflow:"hidden" },
-  fill:   w => ({ height:"100%", background:`linear-gradient(90deg,${C.green},${C.greenLight})`, borderRadius:100, width:`${w}%`, transition:"width .5s cubic-bezier(.4,0,.2,1)" }),
+  fill:   w => ({ height:"100%", background:C.navy, borderRadius:100, width:`${w}%`, transition:"width .4s cubic-bezier(0.22,1,0.36,1)" }),
   grid:   { display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(148px,1fr))", gap:10 },
-  btn:    sel => ({ position:"relative", background:sel?`linear-gradient(135deg,${C.navy},${C.navyMid})`:C.white, color:sel?C.white:C.navyDark, border:sel?`2px solid transparent`:`2px solid ${C.border}`, borderRadius:16, padding:"18px 12px", cursor:"pointer", fontWeight:600, fontSize:"0.86rem", textAlign:"center", boxShadow:sel?"0 4px 16px rgba(27,58,92,0.25)":"0 1px 4px rgba(0,0,0,0.04)" }),
+  btn:    sel => ({ position:"relative", background:sel?`${C.navy}`:C.white, color:sel?C.white:C.navyDark, border:sel?`1px solid ${C.navy}`:`1px solid rgba(31,27,22,0.14)`, borderRadius:10, padding:"16px 14px", cursor:"pointer", fontWeight:500, fontSize:"0.95rem", textAlign:"left", minHeight:52, boxShadow:sel?"none":"0 1px 4px rgba(0,0,0,0.04)" }),
   ikon:   { fontSize:"1.8rem", display:"block", marginBottom:8 },
-  btnP:   { width:"100%", padding:"16px", background:`linear-gradient(135deg,${C.navy},${C.navyMid})`, color:C.white, border:"none", borderRadius:14, fontSize:"1rem", fontWeight:700, cursor:"pointer", boxShadow:"0 4px 20px rgba(27,58,92,0.28)", marginTop:8, letterSpacing:"-0.01em" },
-  btnG:   { background:"transparent", border:`1.5px solid ${C.border}`, borderRadius:10, padding:"9px 18px", fontSize:"0.84rem", fontWeight:600, color:C.navy, cursor:"pointer" },
-  lbl:    { display:"block", fontSize:"0.78rem", fontWeight:700, color:C.navy, marginBottom:6, letterSpacing:"0.01em" },
+  btnP:   { width:"100%", padding:"16px", background:`${C.navy}`, color:C.white, border:"none", borderRadius:10, fontSize:"1rem", fontWeight:500, cursor:"pointer", boxShadow:"none", marginTop:8, minHeight:48 },
+  btnG:   { background:"transparent", border:`1.5px solid ${C.border}`, borderRadius:10, padding:"9px 18px", fontSize:"0.84rem", fontWeight:500, color:C.navy, cursor:"pointer" },
+  lbl:    { display:"block", fontSize:"0.88rem", fontWeight:500, color:C.navyDark, marginBottom:6 },
   // NB: fontSize må være ≥ 1rem (16px) – ellers auto-zoomer iOS Safari inn på feltet ved fokus (kjent mobil-bug)
   inp:    { width:"100%", padding:"12px 14px", borderRadius:11, border:`1.5px solid rgba(27,58,92,0.14)`, fontSize:"1rem", color:C.navyDark, background:"#FAFAF8", outline:"none", boxSizing:"border-box" },
   sel:    { width:"100%", padding:"12px 14px", borderRadius:11, border:`1.5px solid rgba(27,58,92,0.14)`, fontSize:"1rem", color:C.navyDark, background:"#FAFAF8", outline:"none", boxSizing:"border-box" },
@@ -353,8 +424,7 @@ function Header({ onBack, onHome }) {
 function Merke({ m, stor, reveal }) {
   const sz = stor ? 80 : 58;
   return (
-    <div className={`be-merke${reveal?" be-grade-reveal":""}`} style={{width:sz,height:sz,borderRadius:stor?22:15,background:m.farge,color:m.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:stor?"2.8rem":"1.9rem",fontWeight:900,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 8px 28px ${m.farge}70, 0 2px 8px ${m.farge}40`,flexShrink:0,position:"relative",overflow:"hidden"}}>
-      <div style={{position:"absolute",inset:0,background:"linear-gradient(135deg,rgba(255,255,255,0.22) 0%,transparent 55%)",borderRadius:"inherit",pointerEvents:"none"}}/>
+    <div className={`be-merke${reveal?" be-grade-reveal":""}`} style={{width:sz,height:sz,borderRadius:stor?16:12,background:m.farge,color:m.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:stor?"2.8rem":"1.9rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",boxShadow:"none",flexShrink:0,position:"relative",overflow:"hidden"}}>
       {m.merke}
     </div>
   );
@@ -366,11 +436,11 @@ function Skala({ merke }) {
         const isActive = em.merke === merke.merke;
         return (
           <div key={em.merke} style={{display:"flex",alignItems:"center",gap:10,marginBottom:isActive?8:5}}>
-            <div style={{width:24,height:24,borderRadius:7,background:em.farge,color:em.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:800,fontSize:"0.78rem",flexShrink:0,opacity:isActive?1:0.38,transition:"opacity .3s",boxShadow:isActive?`0 3px 10px ${em.farge}70`:"none"}}>{em.merke}</div>
+            <div style={{width:24,height:24,borderRadius:7,background:em.farge,color:em.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontWeight:500,fontSize:"0.78rem",flexShrink:0,opacity:isActive?1:0.38,transition:"opacity .3s",boxShadow:isActive?`0 3px 10px ${em.farge}70`:"none"}}>{em.merke}</div>
             <div style={{flex:1,height:isActive?9:6,background:"#E8E4DA",borderRadius:100,overflow:"hidden",transition:"height .3s ease"}}>
               <div style={{height:"100%",background:em.farge,borderRadius:100,width:isActive?"100%":"10%",opacity:isActive?1:0.22,transition:"width .6s cubic-bezier(.4,0,.2,1)"}}/>
             </div>
-            {isActive && <span style={{fontSize:"0.7rem",fontWeight:800,color:em.farge,whiteSpace:"nowrap",letterSpacing:"0.01em"}}>← din bolig</span>}
+            {isActive && <span style={{fontSize:"0.7rem",fontWeight:500,color:em.farge,whiteSpace:"nowrap",letterSpacing:"0.01em"}}>← din bolig</span>}
           </div>
         );
       })}
@@ -441,12 +511,12 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
       <Header onHome={onNullstill}/>
       <div style={S.wrap}>
         {/* Gratis – energimerke */}
-        <div className="be-in" style={{...S.card,background:`linear-gradient(150deg,${merke.farge}14 0%,${C.white} 55%)`,border:`1.5px solid ${merke.farge}35`}}>
+        <div className="be-in" style={{...S.card,background:`${merke.farge}14`,border:`1.5px solid ${merke.farge}35`}}>
           <div className="be-merke-row" style={{display:"flex",alignItems:"center",gap:20,marginBottom:22}}>
             <Merke m={merke} stor reveal/>
             <div>
               <div style={S.tag}>Estimert energimerke</div>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.8rem",color:C.navyDark,lineHeight:1}}>Merke {merke.merke}</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.8rem",color:C.navyDark,lineHeight:1}}>Merke {merke.merke}</div>
               <div style={{fontSize:"0.83rem",color:C.muted,marginTop:6}}>{kwhPerM2} kWh/m²/år · {merke.epbd}</div>
             </div>
           </div>
@@ -460,13 +530,13 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
         {/* Blurred tiltak preview */}
         <div className="be-in-1" style={{position:"relative",marginBottom:16}}>
           <div style={{...S.card,filter:"blur(4px)",userSelect:"none",pointerEvents:"none",opacity:0.5}}>
-            <div style={{fontWeight:700,marginBottom:12,color:C.navyDark}}>Anbefalte tiltak</div>
+            <div style={{fontWeight:500,marginBottom:12,color:C.navyDark}}>Anbefalte tiltak</div>
             {[0,1,2].map(i=><div key={i} style={{background:C.section,borderRadius:12,padding:14,marginBottom:8}}><div style={{height:11,background:"#D8D4CC",borderRadius:6,width:"60%",marginBottom:8}}/><div style={{height:7,background:"#E4E0D8",borderRadius:6,width:"80%"}}/></div>)}
           </div>
           <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
             <div style={{background:C.white,borderRadius:18,padding:"22px 26px",boxShadow:"0 12px 40px rgba(0,0,0,0.14)",textAlign:"center",border:`2px solid ${C.green}45`}}>
               <div style={{fontSize:"1.6rem",marginBottom:6}}>🔒</div>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,color:C.navyDark,fontSize:"1rem"}}>{høy.length} tiltak identifisert</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,color:C.navyDark,fontSize:"1rem"}}>{høy.length} tiltak identifisert</div>
               <div style={{fontSize:"0.78rem",color:C.muted,marginTop:4}}>Kjøp rapporten for å låse opp</div>
             </div>
           </div>
@@ -486,11 +556,11 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
         <div className="be-in-3" style={{...S.card,border:`1.5px solid rgba(27,58,92,0.12)`}}>
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:18}}>
             <div>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.1rem",color:C.navyDark}}>{PAKKE.navn}</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.1rem",color:C.navyDark}}>{PAKKE.navn}</div>
               <div style={{fontSize:"0.8rem",color:C.muted,marginTop:2}}>Engangskjøp · Ingen abonnement</div>
             </div>
             <div style={{textAlign:"right"}}>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:900,fontSize:"1.9rem",color:C.navyDark,lineHeight:1}}>{PAKKE.pris} kr</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.9rem",color:C.navyDark,lineHeight:1}}>{PAKKE.pris} kr</div>
               <div style={{fontSize:"0.7rem",color:C.muted,marginTop:2}}>inkl. mva</div>
             </div>
           </div>
@@ -508,7 +578,7 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
               <span key={x.t} style={{display:"flex",alignItems:"center",gap:4,fontSize:"0.72rem",color:C.muted}}><span>{x.i}</span>{x.t}</span>
             ))}
           </div>
-          <button className="be-btn-p" style={{...S.btnP,background:`linear-gradient(135deg,${C.green},${C.greenLight})`,boxShadow:`0 6px 24px ${C.green}50`}} onClick={betal} disabled={laster}>
+          <button className="be-btn-p" style={{...S.btnP,background:`${C.green}`,boxShadow:`0 6px 24px ${C.green}50`}} onClick={betal} disabled={laster}>
             {laster ? "Sender til betaling…" : `Kjøp ${PAKKE.navn} – ${PAKKE.pris} kr →`}
           </button>
         </div>
@@ -518,13 +588,13 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
         <div className="be-in-4" style={{...S.card,border:`1.5px dashed ${C.green}55`,background:`${C.green}0A`,marginTop:4}}>
           {fangetSendt ? (
             <div style={{textAlign:"center",padding:"6px 0"}}>
-              <div style={{width:34,height:34,borderRadius:"50%",background:C.green,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,margin:"0 auto 8px"}}>✓</div>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,color:C.navyDark}}>Sjekk innboksen din</div>
+              <div style={{width:34,height:34,borderRadius:"50%",background:C.green,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:500,margin:"0 auto 8px"}}>✓</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,color:C.navyDark}}>Sjekk innboksen din</div>
               <div style={{fontSize:"0.8rem",color:C.muted,marginTop:4}}>Vi har sendt energimerket ditt på e-post.</div>
             </div>
           ) : (
             <>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1rem",color:C.navyDark,marginBottom:4}}>Ikke klar til å kjøpe?</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1rem",color:C.navyDark,marginBottom:4}}>Ikke klar til å kjøpe?</div>
               <div style={{fontSize:"0.82rem",color:C.muted,marginBottom:12,lineHeight:1.55}}>Få energimerket og de viktigste tiltakene på e-post – helt gratis.</div>
               <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
                 <input className="be-input" style={{...S.inp,flex:1,minWidth:160}} type="email" placeholder="navn@epost.no" value={epost}
@@ -624,7 +694,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
 
         {input?.adresse && (
           <div style={{textAlign:"center",fontSize:"0.78rem",color:C.muted,marginBottom:14}}>
-            <span style={{fontWeight:700,color:C.navyDark}}>{input.adresse}</span>
+            <span style={{fontWeight:500,color:C.navyDark}}>{input.adresse}</span>
           </div>
         )}
 
@@ -636,10 +706,10 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                 <div style={{display:"flex",alignItems:"center",gap:5}}>
                   <div style={{
                     width:26,height:26,borderRadius:"50%",flexShrink:0,
-                    background: i < steg ? C.green : i === steg ? `linear-gradient(135deg,${C.navy},${C.navyMid})` : C.section,
+                    background: i < steg ? C.green : i === steg ? `${C.navy}` : C.section,
                     color: i <= steg ? C.white : C.muted,
                     display:"flex",alignItems:"center",justifyContent:"center",
-                    fontSize:"0.78rem",fontWeight:800,
+                    fontSize:"0.78rem",fontWeight:500,
                   }}>{i < steg ? "✓" : i+1}</div>
                   <span style={{fontSize:"0.76rem",fontWeight:i===steg?700:400,color:i===steg?C.navyDark:C.muted,whiteSpace:"nowrap"}}>{lbl}</span>
                 </div>
@@ -652,26 +722,26 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
         {/* ── STEG 0: Resultat – energimerket først ── */}
         {steg === 0 && (
           <>
-            <div className="be-in" style={{...S.card,background:`linear-gradient(150deg,${resultat.merke.farge}14 0%,${C.white} 55%)`,border:`1.5px solid ${resultat.merke.farge}35`}}>
+            <div className="be-in" style={{...S.card,background:`${resultat.merke.farge}14`,border:`1.5px solid ${resultat.merke.farge}35`}}>
               <div style={S.tag}>Steg 1 av 3 · Ditt resultat</div>
               <div className="be-merke-row" style={{display:"flex",alignItems:"center",gap:20,marginBottom:22}}>
                 <Merke m={resultat.merke} stor reveal/>
                 <div>
-                  <div style={{fontSize:"0.78rem",color:C.muted,fontWeight:700}}>Estimert energimerke</div>
-                  <h1 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.8rem",color:C.navyDark,lineHeight:1,margin:"4px 0 0"}}>Merke {resultat.merke.merke}</h1>
+                  <div style={{fontSize:"0.78rem",color:C.muted,fontWeight:500}}>Estimert energimerke</div>
+                  <h1 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.8rem",color:C.navyDark,lineHeight:1,margin:"4px 0 0"}}>Merke {resultat.merke.merke}</h1>
                   <div style={{fontSize:"0.85rem",color:C.muted,marginTop:6}}>{resultat.kwhPerM2} kWh/m²/år · {resultat.merke.epbd}</div>
                 </div>
               </div>
               <Skala merke={resultat.merke}/>
               <div className="be-grid-2" style={{gap:10,marginTop:18}}>
                 <div style={{background:C.section,borderRadius:12,padding:"12px 14px"}}>
-                  <div style={{fontSize:"0.75rem",color:C.muted,fontWeight:700}}>Estimert energikostnad</div>
-                  <div style={{fontSize:"1.1rem",fontWeight:800,color:C.navyDark}}>ca. {(resultat.strømkostnad||0).toLocaleString("no")} kr/år</div>
+                  <div style={{fontSize:"0.75rem",color:C.muted,fontWeight:500}}>Estimert energikostnad</div>
+                  <div style={{fontSize:"1.1rem",fontWeight:500,color:C.navyDark}}>ca. {(resultat.strømkostnad||0).toLocaleString("no")} kr/år</div>
                 </div>
                 {resultat.merkePotensial && (
                   <div style={{background:C.section,borderRadius:12,padding:"12px 14px"}}>
-                    <div style={{fontSize:"0.75rem",color:C.muted,fontWeight:700}}>Mulig med anbefalte tiltak</div>
-                    <div style={{fontSize:"1.1rem",fontWeight:800,color:C.navyDark}}>Merke {resultat.merkePotensial.merke}</div>
+                    <div style={{fontSize:"0.75rem",color:C.muted,fontWeight:500}}>Mulig med anbefalte tiltak</div>
+                    <div style={{fontSize:"1.1rem",fontWeight:500,color:C.navyDark}}>Merke {resultat.merkePotensial.merke}</div>
                   </div>
                 )}
               </div>
@@ -689,10 +759,10 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
         {/* ── STEG 1: Tiltaksvalg ── */}
         {steg === 1 && (
           <>
+            <PlanStegForSteg resultat={resultat} valgTiltak={valgTiltak}/>
             <div style={S.card}>
-              <div style={S.tag}>Steg 2 av 3</div>
-              <div style={S.h2}>Velg dine tiltak</div>
-              <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene for din bolig</div>
+              <div style={S.h2}>Juster tiltakene i planen</div>
+              <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene. Kryss av eller fjern for å endre planen over.</div>
               <div style={{display:"flex",gap:8,marginBottom:16}}>
                 <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set(resultat.tiltak.map(t => t.id)))}>Velg alle</button>
                 <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set())}>Fjern alle</button>
@@ -711,23 +781,23 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                       border:`2px solid ${erValgt ? C.green : "#ccc"}`,
                       background: erValgt ? C.green : C.white,
                       display:"flex",alignItems:"center",justifyContent:"center",
-                      color:C.white,fontSize:"0.75rem",fontWeight:900,
+                      color:C.white,fontSize:"0.75rem",fontWeight:500,
                     }}>{erValgt ? "✓" : ""}</div>
                     <div style={{flex:1}}>
                       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:6}}>
-                        <div style={{fontWeight:700,fontSize:"0.9rem",color:C.navyDark}}>{t.ikon} {t.navn}</div>
-                        {t.anbefalt          && <span style={{background:C.green,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:800,whiteSpace:"nowrap",flexShrink:0}}>Anbefalt</span>}
-                        {t.enovaMerknad && <span style={{background:"#fef3e2",color:"#b45309",borderRadius:100,padding:"2px 9px",fontSize:"0.63rem",fontWeight:700,flexShrink:0}}>Uten Enova-støtte</span>}
-                        {!t.anbefalt && t.prioritet==="høy"    && <span style={{background:C.gold,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:800,whiteSpace:"nowrap",flexShrink:0}}>God ROI</span>}
+                        <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark}}>{t.navn}</div>
+                        {t.anbefalt          && <span style={{background:C.green,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>Anbefalt</span>}
+                        {t.enovaMerknad && <span style={{background:"#fef3e2",color:"#b45309",borderRadius:100,padding:"2px 9px",fontSize:"0.63rem",fontWeight:500,flexShrink:0}}>Uten Enova-støtte</span>}
+                        {!t.anbefalt && t.prioritet==="høy"    && <span style={{background:C.gold,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>God ROI</span>}
                       </div>
                       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
                         <div style={{background:C.section,borderRadius:8,padding:"7px 10px"}}>
-                          <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.04em"}}>Est. kostnad</div>
-                          <div style={{fontSize:"0.8rem",fontWeight:800,color:C.navyDark}}>{Math.round(t.kostnad_min/1000)}–{Math.round(t.kostnad_max/1000)}k kr</div>
+                          <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:500,textTransform:"none",letterSpacing:"0.04em"}}>Est. kostnad</div>
+                          <div style={{fontSize:"0.8rem",fontWeight:500,color:C.navyDark}}>{Math.round(t.kostnad_min/1000)}–{Math.round(t.kostnad_max/1000)}k kr</div>
                         </div>
                         <div style={{background:C.section,borderRadius:8,padding:"7px 10px"}}>
-                          <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.04em"}}>Årsbesparelse</div>
-                          <div style={{fontSize:"0.8rem",fontWeight:800,color:C.green}}>~{t.besparelse_kr.toLocaleString("no")} kr</div>
+                          <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:500,textTransform:"none",letterSpacing:"0.04em"}}>Årsbesparelse</div>
+                          <div style={{fontSize:"0.8rem",fontWeight:500,color:C.green}}>~{t.besparelse_kr.toLocaleString("no")} kr</div>
                         </div>
                       </div>
                     </div>
@@ -736,7 +806,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
               })}
             </div>
             <button
-              style={{...S.btnP,background:valgte.size===0?"#bbb":`linear-gradient(135deg,${C.navy},${C.navyMid})`,marginBottom:16}}
+              style={{...S.btnP,background:valgte.size===0?"#bbb":`${C.navy}`,marginBottom:16}}
               onClick={() => valgte.size > 0 && setSteg(2)}
               disabled={valgte.size === 0}
             >
@@ -753,7 +823,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
               <div style={S.tag}>Steg 3 av 3</div>
               <div style={S.h2}>Din kombinasjonsanalyse</div>
               <div style={{...S.sub,marginBottom:16}}>{valgte.size} tiltak valgt</div>
-              <div style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,borderRadius:14,padding:"18px",marginBottom:16}}>
+              <div style={{background:`${C.navy}`,borderRadius:14,padding:"18px",marginBottom:16}}>
                 <div className="be-grid-2" style={{gap:12,marginBottom:14}}>
                   {[
                     {l:"Total årsbesparelse",v:`${totBes.toLocaleString("no")} kr`,c:C.greenLight},
@@ -762,34 +832,34 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                     {l:"Netto kostnad",       v:kr(netto),c:"rgba(255,255,255,0.8)"},
                   ].map(x=>(
                     <div key={x.l}>
-                      <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.5)",fontWeight:700,textTransform:"uppercase",letterSpacing:"0.04em",marginBottom:3}}>{x.l}</div>
-                      <div style={{fontSize:"1.1rem",fontWeight:900,color:x.c}}>{x.v}</div>
+                      <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.78)",fontWeight:500,textTransform:"none",letterSpacing:"0.04em",marginBottom:3}}>{x.l}</div>
+                      <div style={{fontSize:"1.1rem",fontWeight:500,color:x.c}}>{x.v}</div>
                     </div>
                   ))}
                 </div>
                 <div style={{borderTop:"1px solid rgba(255,255,255,0.15)",paddingTop:12}}>
-                  <div style={{fontSize:"0.72rem",color:"rgba(255,255,255,0.5)",marginBottom:2}}>Besparelse over 10 år</div>
-                  <div style={{fontSize:"1.3rem",fontWeight:900,color:C.greenLight}}>{(totBes*10).toLocaleString("no")} kr</div>
+                  <div style={{fontSize:"0.72rem",color:"rgba(255,255,255,0.78)",marginBottom:2}}>Besparelse over 10 år</div>
+                  <div style={{fontSize:"1.3rem",fontWeight:500,color:C.greenLight}}>{(totBes*10).toLocaleString("no")} kr</div>
                 </div>
               </div>
               {/* Energikarakter-forbedring */}
               <div style={{background:`${C.green}10`,border:`1px solid ${C.green}30`,borderRadius:12,padding:"16px",marginBottom:16}}>
-                <div style={{fontWeight:700,fontSize:"0.82rem",color:C.navyDark,marginBottom:12}}>⚡ Estimert energikarakter etter tiltak</div>
+                <div style={{fontWeight:500,fontSize:"0.82rem",color:C.navyDark,marginBottom:12}}>⚡ Estimert energikarakter etter tiltak</div>
                 <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:20}}>
                   <div style={{textAlign:"center"}}>
-                    <div style={{fontSize:"0.68rem",color:C.muted,fontWeight:700,marginBottom:5}}>I dag</div>
-                    <div style={{width:54,height:54,borderRadius:14,background:resultat.merke.farge,color:resultat.merke.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.9rem",fontWeight:900,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 4px 14px ${resultat.merke.farge}55`}}>{resultat.merke.merke}</div>
+                    <div style={{fontSize:"0.68rem",color:C.muted,fontWeight:500,marginBottom:5}}>I dag</div>
+                    <div style={{width:54,height:54,borderRadius:14,background:resultat.merke.farge,color:resultat.merke.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.9rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 4px 14px ${resultat.merke.farge}55`}}>{resultat.merke.merke}</div>
                     <div style={{fontSize:"0.67rem",color:C.muted,marginTop:5}}>{resultat.kwhPerM2} kWh/m²</div>
                   </div>
-                  <div style={{color:C.green,fontSize:"1.8rem",fontWeight:900,lineHeight:1}}>→</div>
+                  <div style={{color:C.green,fontSize:"1.8rem",fontWeight:500,lineHeight:1}}>→</div>
                   <div style={{textAlign:"center"}}>
-                    <div style={{fontSize:"0.68rem",color:C.muted,fontWeight:700,marginBottom:5}}>Med tiltak</div>
-                    <div style={{width:54,height:54,borderRadius:14,background:nyMerke.farge,color:nyMerke.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.9rem",fontWeight:900,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 4px 14px ${nyMerke.farge}55`}}>{nyMerke.merke}</div>
+                    <div style={{fontSize:"0.68rem",color:C.muted,fontWeight:500,marginBottom:5}}>Med tiltak</div>
+                    <div style={{width:54,height:54,borderRadius:14,background:nyMerke.farge,color:nyMerke.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.9rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 4px 14px ${nyMerke.farge}55`}}>{nyMerke.merke}</div>
                     <div style={{fontSize:"0.67rem",color:C.muted,marginTop:5}}>{nyKwhPerM2} kWh/m²</div>
                   </div>
                 </div>
                 {nyMerke.merke !== resultat.merke.merke ? (
-                  <div style={{textAlign:"center",marginTop:10,fontSize:"0.78rem",color:C.green,fontWeight:700}}>
+                  <div style={{textAlign:"center",marginTop:10,fontSize:"0.78rem",color:C.green,fontWeight:500}}>
                     Forbedring på {ENERGIMERKER.findIndex(e=>e.merke===resultat.merke.merke) - ENERGIMERKER.findIndex(e=>e.merke===nyMerke.merke)} energikarakter{ENERGIMERKER.findIndex(e=>e.merke===resultat.merke.merke) - ENERGIMERKER.findIndex(e=>e.merke===nyMerke.merke) > 1 ? "er" : ""}
                   </div>
                 ) : (
@@ -801,19 +871,19 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
 
               <EnovaBenchmark byggeår={input?.byggeår} dittMerke={resultat.merke.merke}/>
 
-              <div style={{fontWeight:700,fontSize:"0.82rem",color:C.navyDark,marginBottom:4}}>Enova-støtte per tiltak</div>
+              <div style={{fontWeight:500,fontSize:"0.82rem",color:C.navyDark,marginBottom:4}}>Enova-støtte per tiltak</div>
               <div style={{fontSize:"0.75rem",color:C.muted,marginBottom:10}}>Estimert som 25 % av typisk kostnad, begrenset av Enovas makssats per tiltak og 100 000 kr per bolig.</div>
               {valgTiltak.map(t => (
                 <div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 0",borderBottom:`1px solid ${C.section}`}}>
                   <div>
-                    <div style={{fontWeight:700,fontSize:"0.85rem",color:C.navyDark}}>{t.ikon} {t.navn}</div>
+                    <div style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark}}>{t.navn}</div>
                     <div style={{fontSize:"0.74rem",color:C.muted}}>~{t.besparelse_kr.toLocaleString("no")} kr/år · {t.tilbakebetaling<=30?`${t.tilbakebetaling} år tilbakebetaling`:"Lang sikt"}</div>
                   </div>
                   <div style={{textAlign:"right",flexShrink:0}}>
                     {t.støtte_snitt > 0 ? (
                       <>
                         <div style={{fontSize:"0.67rem",color:C.muted}}>Enova, ca.</div>
-                        <div style={{fontWeight:800,color:C.green,fontSize:"0.9rem"}}>{kr(t.støtte_snitt)}</div>
+                        <div style={{fontWeight:500,color:C.green,fontSize:"0.9rem"}}>{kr(t.støtte_snitt)}</div>
                       </>
                     ) : (
                       <div style={{fontSize:"0.72rem",color:C.muted}}>Ingen Enova-støtte</div>
@@ -836,7 +906,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
             )}
             {feil && <div style={{background:"#fff0f0",border:"1px solid #fcc",borderRadius:10,padding:"12px 14px",fontSize:"0.83rem",color:"#c53030",marginBottom:12}}>{feil}</div>}
             <button
-              style={{...S.btnP,background:sender?"#aaa":`linear-gradient(135deg,${C.green},${C.greenLight})`,boxShadow:`0 6px 20px ${C.green}44`,marginBottom:10,opacity:sender?0.7:1}}
+              style={{...S.btnP,background:sender?"#aaa":`${C.green}`,boxShadow:`0 6px 20px ${C.green}44`,marginBottom:10,opacity:sender?0.7:1}}
               onClick={sendRapport}
               disabled={sender}
             >
@@ -851,24 +921,16 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
           <>
             <div style={S.card}>
               <div style={{textAlign:"center",padding:"20px 16px"}}>
-                <div style={{fontSize:"3rem",marginBottom:12}}>✅</div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1.4rem",color:C.navyDark,marginBottom:8}}>Rapporten er sendt!</div>
+                                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.4rem",color:C.navyDark,marginBottom:8}}>Rapporten er sendt!</div>
                 <div style={{fontSize:"0.88rem",color:C.muted,lineHeight:1.7,marginBottom:20}}>
                   Din Oppgraderingsplan med {valgte.size} tiltak er sendt til <strong>{epost}</strong>.<br/>
                   Sjekk innboksen din – rapporten er klar til bruk.
                 </div>
-                <div style={{display:"grid",gap:10,marginBottom:20}}>
-                  {[
-                    {ikon:"📋",tekst:"Søknadstekst for Enova ligger klar i PDF-en"},
-                    {ikon:"💰",tekst:"Finansieringstips og grønne boliglån er inkludert"},
-                    {ikon:"🔨",tekst:"Husk: søk Enova-støtte FØR du bestiller håndverker"},
-                  ].map(x=>(
-                    <div key={x.ikon} style={{display:"flex",gap:10,alignItems:"center",padding:"10px 13px",background:C.section,borderRadius:10,textAlign:"left"}}>
-                      <span style={{fontSize:"1.1rem",flexShrink:0}}>{x.ikon}</span>
-                      <span style={{fontSize:"0.8rem",color:C.navyDark,fontWeight:600}}>{x.tekst}</span>
-                    </div>
+                <ul style={{listStyle:"none",margin:"0 0 20px",padding:0,display:"grid",gap:8,textAlign:"left"}}>
+                  {["Rapporten har en egen side med det du trenger til Enova-søknaden","Søk Enova før du bestiller håndverker. Fakturaene må være datert etter svaret fra Enova"].map(x=>(
+                    <li key={x} style={{padding:"10px 13px",background:C.section,borderRadius:10,fontSize:"0.86rem",color:C.navyDark}}>{x}</li>
                   ))}
-                </div>
+                </ul>
                 <button onClick={onNullstill} style={S.btnG}>Analyser en annen bolig →</button>
               </div>
             </div>
@@ -878,7 +940,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
               {leadSendt ? (
                 <div style={{textAlign:"center",padding:"16px 0"}}>
                   <div style={{fontSize:"2rem",marginBottom:8}}>🙌</div>
-                  <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>Takk!</div>
+                  <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>Takk!</div>
                   <div style={{fontSize:"0.85rem",color:C.muted,lineHeight:1.6}}>Vi har notert interessen din og tar kontakt så snart vi har en passende leverandør for tiltakene dine i ditt område.</div>
                 </div>
               ) : (
@@ -886,7 +948,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                   <div style={{display:"flex",alignItems:"flex-start",gap:14,marginBottom:16}}>
                     <div style={{fontSize:"1.8rem",flexShrink:0}}>🔨</div>
                     <div>
-                      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark,marginBottom:4}}>Få uforpliktende tilbud på tiltakene</div>
+                      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:4}}>Få uforpliktende tilbud på tiltakene</div>
                       <div style={{fontSize:"0.82rem",color:C.muted,lineHeight:1.55}}>Meld interesse, så kobler vi deg med en kvalifisert leverandør for de valgte tiltakene når vi har en passende i ditt område – gratis og uforpliktende.</div>
                     </div>
                   </div>
@@ -915,7 +977,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                     <span style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.5}}>Jeg samtykker til at BoligEffekt deler navn og telefonnummer med en kvalifisert leverandør for de valgte tiltakene, slik at de kan kontakte meg med tilbud.</span>
                   </label>
                   <button
-                    style={{...S.btnP,background:`linear-gradient(135deg,${C.green},${C.greenLight})`,boxShadow:`0 6px 20px ${C.green}44`,opacity:(leadLaster||!leadSamtykke)?0.6:1}}
+                    style={{...S.btnP,background:`${C.green}`,boxShadow:`0 6px 20px ${C.green}44`,opacity:(leadLaster||!leadSamtykke)?0.6:1}}
                     disabled={leadLaster || !leadSamtykke}
                     onClick={async () => {
                       if (!leadNavn.trim()) { setLeadFeil("Skriv inn navnet ditt."); return; }
@@ -985,12 +1047,12 @@ function EpbdStatus({ dagensMerke, nyttMerke }) {
     : { tekst: "Godt posisjonert", farge: C.green };
 
   return (
-    <div style={{...S.card,marginTop:16,background:`linear-gradient(150deg,${C.navy}06 0%,${C.white} 60%)`,border:`1.5px solid ${C.navy}20`}}>
+    <div style={{...S.card,marginTop:16,background:`${C.navy}06`,border:`1.5px solid ${C.navy}20`}}>
       <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
         <div style={S.tag}>EU-direktivet</div>
-        <span style={{fontSize:"0.62rem",color:C.muted,background:C.section,borderRadius:100,padding:"2px 8px",fontWeight:700}}>Norsk innføring ikke vedtatt</span>
+        <span style={{fontSize:"0.62rem",color:C.muted,background:C.section,borderRadius:100,padding:"2px 8px",fontWeight:500}}>Norsk innføring ikke vedtatt</span>
       </div>
-      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>
+      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>
         Hvor står boligen din mot EPBD 2024?
       </div>
       <div style={{fontSize:"0.78rem",color:C.muted,lineHeight:1.55,marginBottom:14}}>
@@ -1007,12 +1069,12 @@ function EpbdStatus({ dagensMerke, nyttMerke }) {
           background:(ENERGIMERKER[dagensIdx]||{}).farge||C.muted,
           color:(ENERGIMERKER[dagensIdx]||{}).tekst||C.white,
           display:"flex",alignItems:"center",justifyContent:"center",
-          fontSize:"1.05rem",fontWeight:900,fontFamily:"'Fraunces',Georgia,serif",flexShrink:0,
+          fontSize:"1.05rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",flexShrink:0,
         }}>{dagensMerke}</div>
         <div style={{fontSize:"0.78rem",color:C.muted}}>Ditt estimerte merke i dag</div>
         <div style={{
           background:`${status.farge}15`,color:status.farge,border:`1px solid ${status.farge}40`,
-          borderRadius:100,padding:"4px 11px",fontSize:"0.72rem",fontWeight:800,whiteSpace:"nowrap",
+          borderRadius:100,padding:"4px 11px",fontSize:"0.72rem",fontWeight:500,whiteSpace:"nowrap",
         }}>{status.tekst}</div>
       </div>
 
@@ -1079,9 +1141,9 @@ function EnovaBenchmark({ byggeår, dittMerke }) {
     <div style={{...S.card,marginTop:16,background:`${C.gold}06`,border:`1.5px solid ${C.gold}30`}}>
       <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
         <div style={S.tag}>Enova-data</div>
-        <span style={{fontSize:"0.62rem",color:C.muted,background:C.section,borderRadius:100,padding:"2px 8px",fontWeight:700}}>{data.totalt.toLocaleString("no")} attester</span>
+        <span style={{fontSize:"0.62rem",color:C.muted,background:C.section,borderRadius:100,padding:"2px 8px",fontWeight:500}}>{data.totalt.toLocaleString("no")} attester</span>
       </div>
-      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark,marginBottom:10}}>
+      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:10}}>
         Hvordan ligger du an mot tilsvarende boliger?
       </div>
       <div style={{fontSize:"0.78rem",color:C.muted,lineHeight:1.55,marginBottom:14}}>
@@ -1090,12 +1152,12 @@ function EnovaBenchmark({ byggeår, dittMerke }) {
 
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
         <div style={{background:C.white,borderRadius:12,padding:"12px 14px",border:`1px solid ${C.border}`,textAlign:"center"}}>
-          <div style={{fontSize:"0.66rem",color:C.muted,fontWeight:700,letterSpacing:"0.04em",textTransform:"uppercase",marginBottom:6}}>Ditt estimat</div>
-          <div style={{width:44,height:44,borderRadius:11,background:dittObj.farge,color:dittObj.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.5rem",fontWeight:900,fontFamily:"'Fraunces',Georgia,serif",margin:"0 auto"}}>{dittMerke}</div>
+          <div style={{fontSize:"0.66rem",color:C.muted,fontWeight:500,letterSpacing:"0.04em",textTransform:"none",marginBottom:6}}>Ditt estimat</div>
+          <div style={{width:44,height:44,borderRadius:11,background:dittObj.farge,color:dittObj.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.5rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",margin:"0 auto"}}>{dittMerke}</div>
         </div>
         <div style={{background:C.white,borderRadius:12,padding:"12px 14px",border:`1px solid ${C.border}`,textAlign:"center"}}>
-          <div style={{fontSize:"0.66rem",color:C.muted,fontWeight:700,letterSpacing:"0.04em",textTransform:"uppercase",marginBottom:6}}>Typisk (Enova-snitt)</div>
-          <div style={{width:44,height:44,borderRadius:11,background:snittObj.farge,color:snittObj.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.5rem",fontWeight:900,fontFamily:"'Fraunces',Georgia,serif",margin:"0 auto"}}>{data.medianMerke}</div>
+          <div style={{fontSize:"0.66rem",color:C.muted,fontWeight:500,letterSpacing:"0.04em",textTransform:"none",marginBottom:6}}>Typisk (Enova-snitt)</div>
+          <div style={{width:44,height:44,borderRadius:11,background:snittObj.farge,color:snittObj.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.5rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",margin:"0 auto"}}>{data.medianMerke}</div>
         </div>
       </div>
 
@@ -1127,7 +1189,7 @@ function Forbehold({ resultat }) {
   return (
     <div style={{...S.card,marginTop:16,background:C.section,border:`1px solid ${C.border}`}}>
       <button onClick={()=>setÅpen(!åpen)} style={{background:"none",border:"none",padding:0,width:"100%",display:"flex",justifyContent:"space-between",alignItems:"center",cursor:"pointer",fontFamily:"inherit"}}>
-        <span style={{fontWeight:700,fontSize:"0.85rem",color:C.navyDark}}>ℹ️ Forutsetninger og forbehold</span>
+        <span style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark}}>ℹ️ Forutsetninger og forbehold</span>
         <span style={{color:C.muted,fontSize:"0.8rem"}}>{åpen?"Skjul ▲":"Vis ▼"}</span>
       </button>
       {åpen && (
@@ -1171,7 +1233,7 @@ function FeedbackBoks({ merke }) {
   if (sendt) {
     return (
       <div style={{...S.card,background:`${C.green}10`,border:`1.5px solid ${C.green}40`,textAlign:"center",marginTop:24}}>
-        <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>Tusen takk!</div>
+        <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>Tusen takk!</div>
         <div style={{fontSize:"0.82rem",color:C.muted}}>Tilbakemeldingen din hjelper oss å forbedre BoligEffekt.</div>
       </div>
     );
@@ -1186,7 +1248,7 @@ function FeedbackBoks({ merke }) {
   return (
     <div style={{...S.card,marginTop:24,border:`1.5px dashed ${C.green}55`,background:`${C.green}06`}}>
       <div style={S.tag}>Hjelp oss å forbedre BoligEffekt</div>
-      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark,marginBottom:14}}>
+      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:14}}>
         Ville du betalt for denne rapporten?
       </div>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
@@ -1201,7 +1263,7 @@ function FeedbackBoks({ merke }) {
               background: valgt===a.id ? `${C.green}15` : C.white,
               color: valgt===a.id ? C.navyDark : C.navy,
               borderRadius:10,
-              fontWeight:700,
+              fontWeight:500,
               fontSize:"0.85rem",
               cursor:"pointer",
             }}
@@ -1222,7 +1284,7 @@ function FeedbackBoks({ merke }) {
       <button
         onClick={send}
         disabled={sender}
-        style={{...S.btnP,marginTop:12,opacity:sender?0.7:1,background:`linear-gradient(135deg,${C.navy},${C.navyMid})`}}
+        style={{...S.btnP,marginTop:12,opacity:sender?0.7:1,background:`${C.navy}`}}
       >
         {sender ? "Sender…" : "Send tilbakemelding"}
       </button>
@@ -1258,7 +1320,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
   const totalStøtte     = høy.reduce((s,t) => s + t.støtte_snitt, 0);
   const totalBesparelse = høy.reduce((s,t) => s + t.besparelse_kr, 0);
   const visTiltak = visAlle ? tiltak : tiltak.slice(0,5);
-  const fs = aktiv => ({ padding:"9px 16px", border:"none", cursor:"pointer", fontWeight:700, fontSize:"0.82rem", borderRadius:8, background:aktiv?C.navy:"transparent", color:aktiv?C.white:C.muted, transition:"all .15s" });
+  const fs = aktiv => ({ padding:"9px 16px", border:"none", cursor:"pointer", fontWeight:500, fontSize:"0.82rem", borderRadius:8, background:aktiv?C.navy:"transparent", color:aktiv?C.white:C.muted, transition:"all .15s" });
 
   return (
     <div style={S.app}>
@@ -1268,12 +1330,12 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
         <div style={{background:`${C.green}15`,border:`1px solid ${C.green}30`,borderRadius:14,padding:"14px 18px",marginBottom:16,display:"flex",alignItems:"center",gap:12}}>
           <span style={{fontSize:"1.4rem"}}>✅</span>
           <div style={{flex:1}}>
-            <div style={{fontWeight:700,color:C.navyDark,fontSize:"0.9rem"}}>Betaling mottatt – rapport ulåst</div>
+            <div style={{fontWeight:500,color:C.navyDark,fontSize:"0.9rem"}}>Betaling mottatt – rapport ulåst</div>
             <div style={{fontSize:"0.78rem",color:C.muted}}>
               {pdfSendt ? `PDF-rapport sendt til ${epost}` : "PDF-rapport sendes til din e-post om et øyeblikk"}
             </div>
           </div>
-          <div style={{background:`linear-gradient(135deg,${C.green},${C.greenLight})`,color:C.white,borderRadius:100,padding:"4px 12px",fontSize:"0.68rem",fontWeight:800,whiteSpace:"nowrap",flexShrink:0}}>
+          <div style={{background:`${C.green}`,color:C.white,borderRadius:100,padding:"4px 12px",fontSize:"0.68rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>
             Komplett rapport
           </div>
         </div>
@@ -1284,15 +1346,15 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
             <Merke m={merke} stor reveal/>
             <div>
               <div style={S.tag}>Energimerke</div>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1.6rem",color:C.navyDark}}>{merke.merke} – {merke.epbd}</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.6rem",color:C.navyDark}}>{merke.merke} – {merke.epbd}</div>
               <div style={{fontSize:"0.82rem",color:C.muted}}>{resultat.bygData.label} · {resultat.klima.label.split("(")[0].trim()}</div>
             </div>
           </div>
           <div className="be-grid-3" style={{marginBottom:18}}>
             {[{l:"Levert energi",v:kwhPerM2,e:"kWh/m²/år"},{l:"Totalt forbruk",v:totalKwh.toLocaleString("no"),e:"kWh/år"},{l:"Strømkostnad",v:strømkostnad.toLocaleString("no"),e:"kr/år"}].map(x=>(
               <div key={x.l} style={{background:C.section,borderRadius:12,padding:"13px 10px",textAlign:"center"}}>
-                <div style={{fontSize:"0.64rem",fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.05em",marginBottom:3}}>{x.l}</div>
-                <div style={{fontSize:"1.3rem",fontWeight:900,color:C.navyDark}}>{x.v}</div>
+                <div style={{fontSize:"0.64rem",fontWeight:500,color:C.muted,textTransform:"none",letterSpacing:"0.05em",marginBottom:3}}>{x.l}</div>
+                <div style={{fontSize:"1.3rem",fontWeight:500,color:C.navyDark}}>{x.v}</div>
                 <div style={{fontSize:"0.65rem",color:C.muted}}>{x.e}</div>
               </div>
             ))}
@@ -1300,9 +1362,9 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
           <Skala merke={merke}/>
           {merkePotensial.merke !== merke.merke && (
             <div style={{marginTop:14,display:"flex",alignItems:"center",justifyContent:"center",gap:10,background:`${C.green}12`,border:`1px solid ${C.green}35`,borderRadius:10,padding:"11px 14px"}}>
-              <span style={{fontWeight:700,fontSize:"0.85rem",color:C.navyDark}}>Din bolig: Merke {merke.merke}</span>
-              <span style={{color:C.green,fontSize:"1.3rem",fontWeight:900}}>→</span>
-              <span style={{fontWeight:700,fontSize:"0.85rem",color:C.green}}>Med tiltak: Merke {merkePotensial.merke}</span>
+              <span style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark}}>Din bolig: Merke {merke.merke}</span>
+              <span style={{color:C.green,fontSize:"1.3rem",fontWeight:500}}>→</span>
+              <span style={{fontWeight:500,fontSize:"0.85rem",color:C.green}}>Med tiltak: Merke {merkePotensial.merke}</span>
             </div>
           )}
         </div>
@@ -1314,7 +1376,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
           const tapt3År = ekstraPerÅr * 3;
           return (
             <div style={{background:"#fff8f0",border:`2px solid ${C.gold}50`,borderRadius:16,padding:"20px",marginBottom:16}}>
-              <div style={{fontWeight:800,fontSize:"1.05rem",color:C.navyDark,marginBottom:12}}>💸 Kostnad ved å vente</div>
+              <div style={{fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:12}}>💸 Kostnad ved å vente</div>
               <p style={{fontSize:"0.85rem",color:C.navyDark,lineHeight:1.6,marginBottom:6}}>
                 Sammenlignet med en B-merket bolig bruker din bolig <strong>{ekstraPerMåned.toLocaleString("no")} kr ekstra per måned</strong>
               </p>
@@ -1325,7 +1387,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                 I tillegg risikerer du høyere håndverkerpriser når EPBD-kravene tvinger alle til å handle samtidig
               </p>
               <button onClick={()=>document.getElementById("tiltaksplan-seksjon")?.scrollIntoView({behavior:"smooth"})}
-                style={{background:`linear-gradient(135deg,${C.green},${C.greenLight})`,color:C.white,border:"none",borderRadius:10,padding:"10px 20px",fontWeight:700,fontSize:"0.85rem",cursor:"pointer"}}>
+                style={{background:`${C.green}`,color:C.white,border:"none",borderRadius:10,padding:"10px 20px",fontWeight:500,fontSize:"0.85rem",cursor:"pointer"}}>
                 Se hva du kan spare →
               </button>
             </div>
@@ -1334,13 +1396,13 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
 
         {/* Potensial */}
         {høy.length > 0 && (
-          <div style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,borderRadius:16,padding:"20px",marginBottom:16}}>
-            <div style={{color:C.white,fontWeight:800,marginBottom:12}}>⚡ Ditt forbedringspotensial</div>
+          <div style={{background:`${C.navy}`,borderRadius:16,padding:"20px",marginBottom:16}}>
+            <div style={{color:C.white,fontWeight:500,marginBottom:12}}>⚡ Ditt forbedringspotensial</div>
             <div className="be-grid-3" style={{gap:10}}>
               {[{v:totalStøtte.toLocaleString("no")+" kr",l:"Mulig Enova-støtte"},{v:totalBesparelse.toLocaleString("no")+" kr",l:"Estimert årsbesparelse"},{v:høy.length+" tiltak",l:"Høy prioritet"}].map(x=>(
                 <div key={x.l} style={{textAlign:"center"}}>
-                  <div style={{fontSize:"1.25rem",fontWeight:900,color:C.greenLight}}>{x.v}</div>
-                  <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.5)",marginTop:2}}>{x.l}</div>
+                  <div style={{fontSize:"1.25rem",fontWeight:500,color:C.greenLight}}>{x.v}</div>
+                  <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.78)",marginTop:2}}>{x.l}</div>
                 </div>
               ))}
             </div>
@@ -1362,10 +1424,10 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
             {visTiltak.map(t=>(
               <div key={t.id} style={{background:t.prioritet==="høy"?`${C.green}09`:C.white,border:`1.5px solid ${t.prioritet==="høy"?C.green+"30":C.border}`,borderRadius:14,padding:"16px 18px",marginBottom:10}}>
                 <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8,marginBottom:7}}>
-                  <div style={{fontWeight:700,fontSize:"0.93rem",color:C.navyDark}}>{t.ikon} {t.navn}</div>
-                  {t.prioritet==="høy"    && <span style={{background:C.green,color:C.white,borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:700,whiteSpace:"nowrap"}}>Anbefalt</span>}
-                  {t.prioritet==="middels"&& <span style={{background:C.gold,color:C.white,borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:700,whiteSpace:"nowrap"}}>Vurder</span>}
-                  {t.prioritet==="lav"    && <span style={{background:"#ddd",color:"#666",borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:700,whiteSpace:"nowrap"}}>Lang sikt</span>}
+                  <div style={{fontWeight:500,fontSize:"0.93rem",color:C.navyDark}}>{t.navn}</div>
+                  {t.prioritet==="høy"    && <span style={{background:C.green,color:C.white,borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:500,whiteSpace:"nowrap"}}>Anbefalt</span>}
+                  {t.prioritet==="middels"&& <span style={{background:C.gold,color:C.white,borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:500,whiteSpace:"nowrap"}}>Vurder</span>}
+                  {t.prioritet==="lav"    && <span style={{background:"#ddd",color:"#666",borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:500,whiteSpace:"nowrap"}}>Lang sikt</span>}
                 </div>
                 <div style={{fontSize:"0.8rem",color:C.muted,marginBottom:12,lineHeight:1.55}}>{t.beskrivelse}</div>
                 <div className="be-grid-4" style={{gap:6}}>
@@ -1376,8 +1438,8 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                     {l:"Tilbakebetaling",v:t.tilbakebetaling<=30?`${t.tilbakebetaling} år`:">30 år",c:C.navyDark},
                   ].map(x=>(
                     <div key={x.l} style={{background:C.section,borderRadius:8,padding:"8px 8px"}}>
-                      <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:700,textTransform:"uppercase",letterSpacing:"0.04em"}}>{x.l}</div>
-                      <div style={{fontSize:"0.8rem",fontWeight:800,color:x.c,marginTop:2}}>{x.v}</div>
+                      <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:500,textTransform:"none",letterSpacing:"0.04em"}}>{x.l}</div>
+                      <div style={{fontSize:"0.8rem",fontWeight:500,color:x.c,marginTop:2}}>{x.v}</div>
                     </div>
                   ))}
                 </div>
@@ -1395,7 +1457,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
             <div style={{...S.sub,marginBottom:16}}>NS-EN ISO 52000 · TEK-historikk</div>
             {[["Boligtype",resultat.bolig.label],["Klimasone",resultat.klima.label],["Graddagstall (HDD)",resultat.klima.HDD+" °C·d/år"],["U-verdi vegger",resultat.u_vegg.toFixed(2)+" W/m²K"],["U-verdi tak",resultat.u_tak.toFixed(2)+" W/m²K"],["U-verdi vinduer",resultat.u_vindu.toFixed(2)+" W/m²K"],["Lufttetthet (n50)",resultat.lufttetthet.toFixed(1)+" 1/h"],["Oppvarmingssystem",resultat.oppvData.label],["SPF / virkningsgrad",resultat.oppvData.COP.toFixed(1)],["Levert energi",kwhPerM2+" kWh/m²/år"],["Primærenergi",primærPerM2+" kWh/m²/år"]].map(([k,v])=>(
               <div key={k} style={{display:"flex",justifyContent:"space-between",padding:"10px 0",borderBottom:`1px solid ${C.section}`,fontSize:"0.85rem"}}>
-                <span style={{color:C.muted}}>{k}</span><span style={{fontWeight:700,color:C.navyDark}}>{v}</span>
+                <span style={{color:C.muted}}>{k}</span><span style={{fontWeight:500,color:C.navyDark}}>{v}</span>
               </div>
             ))}
           </div>
@@ -1415,7 +1477,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
               <div key={x.krav} style={{display:"flex",gap:12,padding:"13px 0",borderBottom:`1px solid ${C.section}`}}>
                 <div style={{fontSize:"1.1rem"}}>{x.ok?"✅":"⚠️"}</div>
                 <div>
-                  <div style={{fontWeight:700,fontSize:"0.88rem",color:C.navyDark,marginBottom:2}}>{x.krav}</div>
+                  <div style={{fontWeight:500,fontSize:"0.88rem",color:C.navyDark,marginBottom:2}}>{x.krav}</div>
                   <div style={{fontSize:"0.8rem",color:x.ok?C.green:C.gold}}>{x.tekst}</div>
                 </div>
               </div>
@@ -1455,14 +1517,14 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                     { l:"Besparelse over 20 år",    v:`${(totBes*20).toLocaleString("no")} kr`, c:C.navyDark },
                   ].map(x=>(
                     <div key={x.l} style={{background:C.section,borderRadius:10,padding:"12px 13px"}}>
-                      <div style={{fontSize:"0.68rem",fontWeight:700,color:C.muted,textTransform:"uppercase",letterSpacing:"0.04em",marginBottom:4}}>{x.l}</div>
-                      <div style={{fontSize:"1.05rem",fontWeight:900,color:x.c}}>{x.v}</div>
+                      <div style={{fontSize:"0.68rem",fontWeight:500,color:C.muted,textTransform:"none",letterSpacing:"0.04em",marginBottom:4}}>{x.l}</div>
+                      <div style={{fontSize:"1.05rem",fontWeight:500,color:x.c}}>{x.v}</div>
                     </div>
                   ))}
                 </div>
-                <div style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,borderRadius:10,padding:"12px 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                  <span style={{color:"rgba(255,255,255,0.7)",fontSize:"0.82rem",fontWeight:600}}>Break-even tidspunkt</span>
-                  <span style={{color:C.greenLight,fontWeight:900,fontSize:"1.2rem"}}>{breakEven} år</span>
+                <div style={{background:`${C.navy}`,borderRadius:10,padding:"12px 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                  <span style={{color:"rgba(255,255,255,0.7)",fontSize:"0.82rem",fontWeight:500}}>Break-even tidspunkt</span>
+                  <span style={{color:C.greenLight,fontWeight:500,fontSize:"1.2rem"}}>{breakEven} år</span>
                 </div>
               </div>
 
@@ -1471,10 +1533,10 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                 <div style={S.h2}>🎯 Din handlingsplan – Start her</div>
                 <div style={{...S.sub,marginBottom:16}}>Prioritert rekkefølge for maksimal effekt</div>
                 {bestTiltak && (
-                  <div style={{background:`linear-gradient(135deg,${C.green}18,${C.greenLight}10)`,border:`2px solid ${C.green}50`,borderRadius:14,padding:"16px 18px",marginBottom:14}}>
+                  <div style={{background:`${C.green}18`,border:`2px solid ${C.green}50`,borderRadius:14,padding:"16px 18px",marginBottom:14}}>
                     <div className="be-beste-row" style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:6}}>
-                      <div style={{fontWeight:800,fontSize:"0.95rem",color:C.navyDark}}>{bestTiltak.ikon} {bestTiltak.navn}</div>
-                      <span style={{background:C.green,color:C.white,borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:800,flexShrink:0}}>BESTE INVESTERING NÅ</span>
+                      <div style={{fontWeight:500,fontSize:"0.95rem",color:C.navyDark}}>{bestTiltak.ikon} {bestTiltak.navn}</div>
+                      <span style={{background:C.green,color:C.white,borderRadius:100,padding:"3px 10px",fontSize:"0.68rem",fontWeight:500,flexShrink:0}}>BESTE INVESTERING NÅ</span>
                     </div>
                     <div style={{fontSize:"0.8rem",color:C.muted,marginBottom:10}}>{bestTiltak.beskrivelse}</div>
                     <div className="be-grid-3" style={{gap:8}}>
@@ -1484,8 +1546,8 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                         {l:"Årsbesparelse",v:`~${bestTiltak.besparelse_kr.toLocaleString("no")} kr`},
                       ].map(x=>(
                         <div key={x.l} style={{background:"white",borderRadius:8,padding:"8px 10px",textAlign:"center"}}>
-                          <div style={{fontSize:"0.63rem",color:C.muted,fontWeight:700,textTransform:"uppercase"}}>{x.l}</div>
-                          <div style={{fontSize:"0.82rem",fontWeight:800,color:C.navyDark,marginTop:2}}>{x.v}</div>
+                          <div style={{fontSize:"0.63rem",color:C.muted,fontWeight:500,textTransform:"none"}}>{x.l}</div>
+                          <div style={{fontSize:"0.82rem",fontWeight:500,color:C.navyDark,marginTop:2}}>{x.v}</div>
                         </div>
                       ))}
                     </div>
@@ -1493,9 +1555,9 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                 )}
                 {høyAlle.slice(1).map((t,i) => (
                   <div key={t.id} style={{display:"flex",gap:12,alignItems:"center",padding:"10px 0",borderBottom:`1px solid ${C.section}`}}>
-                    <div style={{width:24,height:24,borderRadius:"50%",background:C.navy,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.72rem",fontWeight:800,flexShrink:0}}>{i+2}</div>
+                    <div style={{width:24,height:24,borderRadius:"50%",background:C.navy,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.72rem",fontWeight:500,flexShrink:0}}>{i+2}</div>
                     <div style={{flex:1}}>
-                      <div style={{fontWeight:700,fontSize:"0.85rem",color:C.navyDark}}>{t.ikon} {t.navn}</div>
+                      <div style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark}}>{t.navn}</div>
                       <div style={{fontSize:"0.74rem",color:C.muted}}>{t.tilbakebetaling<=30?`${t.tilbakebetaling} år tilbakebetaling`:"Lang sikt"} · ~{t.besparelse_kr.toLocaleString("no")} kr/år</div>
                     </div>
                   </div>
@@ -1514,14 +1576,14 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                 {høyAlle.map(t => (
                   <div key={t.id} style={{border:`1px solid ${C.border}`,borderRadius:12,padding:"14px 16px",marginBottom:10}}>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6,gap:8}}>
-                      <div style={{fontWeight:700,fontSize:"0.86rem",color:C.navyDark}}>{t.ikon} {t.navn}</div>
-                      <span style={{color:C.green,fontWeight:700,fontSize:"0.78rem",flexShrink:0}}>inntil {(t.støtte_max/1000).toFixed(0)}k kr</span>
+                      <div style={{fontWeight:500,fontSize:"0.86rem",color:C.navyDark}}>{t.navn}</div>
+                      <span style={{color:C.green,fontWeight:500,fontSize:"0.78rem",flexShrink:0}}>inntil {(t.støtte_max/1000).toFixed(0)}k kr</span>
                     </div>
                     <div style={{fontSize:"0.76rem",color:C.muted,marginBottom:8,lineHeight:1.5}}>
                       📄 {ENOVA_DOCS[t.id] || "Faktura fra godkjent fagperson, teknisk dokumentasjon"}
                     </div>
                     <a href="https://www.enova.no/privat/alle-energitiltak/" target="_blank" rel="noopener noreferrer"
-                      style={{display:"inline-flex",alignItems:"center",gap:5,fontSize:"0.75rem",fontWeight:700,color:C.navy,textDecoration:"none",background:C.section,borderRadius:6,padding:"5px 10px"}}>
+                      style={{display:"inline-flex",alignItems:"center",gap:5,fontSize:"0.75rem",fontWeight:500,color:C.navy,textDecoration:"none",background:C.section,borderRadius:6,padding:"5px 10px"}}>
                       Søk på enova.no →
                     </a>
                   </div>
@@ -1554,13 +1616,13 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                 <div style={{display:"grid",gap:10}}>
                   {[
                     { ikon:"🏦", tittel:"Grønt boliglån", tekst:"Mange banker tilbyr lavere rente ved energioppgradering til A eller B-merke. Sjekk med din bank – besparelsen kan være 0,2–0,5 % poeng i redusert rente." },
-                    { ikon:"🏠", tittel:"Husbanken grønt lån", tekst:<>Kan gi gunstig finansiering for energioppgradering av eldre boliger. <a href="https://www.husbanken.no" target="_blank" rel="noopener noreferrer" style={{color:C.navy,fontWeight:700}}>Les mer på husbanken.no →</a></> },
+                    { ikon:"🏠", tittel:"Husbanken grønt lån", tekst:<>Kan gi gunstig finansiering for energioppgradering av eldre boliger. <a href="https://www.husbanken.no" target="_blank" rel="noopener noreferrer" style={{color:C.navy,fontWeight:500}}>Les mer på husbanken.no →</a></> },
                     { ikon:"🔧", tittel:"Kombiner tiltak for lavere kostnad", tekst:"Bestill flere tiltak hos samme håndverker – du reduserer riggkostnader og får ofte bedre totalpris. Mange tilbyr pakkepriser." },
                   ].map(x=>(
                     <div key={x.tittel} style={{display:"flex",gap:12,alignItems:"flex-start",padding:"12px 14px",background:C.section,borderRadius:12}}>
                       <span style={{fontSize:"1.3rem",flexShrink:0}}>{x.ikon}</span>
                       <div>
-                        <div style={{fontWeight:700,fontSize:"0.85rem",color:C.navyDark,marginBottom:3}}>{x.tittel}</div>
+                        <div style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark,marginBottom:3}}>{x.tittel}</div>
                         <div style={{fontSize:"0.78rem",color:C.muted,lineHeight:1.55}}>{x.tekst}</div>
                       </div>
                     </div>
@@ -1576,7 +1638,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
           {leadSendt ? (
             <div style={{textAlign:"center",padding:"16px 0"}}>
               <div style={{fontSize:"2rem",marginBottom:10}}>🙌</div>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.1rem",color:C.navyDark,marginBottom:6}}>Takk!</div>
+              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.1rem",color:C.navyDark,marginBottom:6}}>Takk!</div>
               <div style={{fontSize:"0.88rem",color:C.muted,lineHeight:1.6}}>Vi tar kontakt innen 1–2 virkedager.</div>
             </div>
           ) : (
@@ -1584,7 +1646,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
               <div style={{display:"flex",alignItems:"flex-start",gap:14,marginBottom:16}}>
                 <div style={{fontSize:"1.8rem",flexShrink:0}}>🔨</div>
                 <div>
-                  <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark,marginBottom:4}}>Vil du ha hjelp med gjennomføringen?</div>
+                  <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:4}}>Vil du ha hjelp med gjennomføringen?</div>
                   <div style={{fontSize:"0.82rem",color:C.muted,lineHeight:1.55}}>Vi kan koble deg med kvalifiserte håndverkere i ditt område for tiltakene i rapporten din.</div>
                 </div>
               </div>
@@ -1599,7 +1661,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                 </div>
               </div>
               <button
-                style={{...S.btnP,background:`linear-gradient(135deg,${C.green},${C.greenLight})`,boxShadow:`0 6px 20px ${C.green}44`,opacity:leadLaster?0.7:1}}
+                style={{...S.btnP,background:`${C.green}`,boxShadow:`0 6px 20px ${C.green}44`,opacity:leadLaster?0.7:1}}
                 disabled={leadLaster}
                 onClick={async () => {
                   if (!leadNavn.trim() || !leadTlf.trim()) return;
@@ -1658,7 +1720,7 @@ function KunnskapsHub() {
   }
 
   const fanestil = aktiv => ({
-    padding:"9px 13px", border:"none", cursor:"pointer", fontWeight:700,
+    padding:"9px 13px", border:"none", cursor:"pointer", fontWeight:500,
     fontSize:"0.77rem", borderRadius:8, whiteSpace:"nowrap",
     background: aktiv ? C.navy : "transparent",
     color:      aktiv ? C.white : C.muted,
@@ -1669,7 +1731,7 @@ function KunnskapsHub() {
     <div style={{marginTop:28}}>
       <div style={{textAlign:"center",marginBottom:14}}>
         <div style={S.tag}>Lær mer</div>
-        <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark}}>Kunnskapsbase om energimerking</div>
+        <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark}}>Kunnskapsbase om energimerking</div>
       </div>
       <div style={{display:"flex",gap:4,background:C.section,borderRadius:12,padding:5,overflowX:"auto",marginBottom:0}}>
         {[["energimerking","Energimerking"],["enova","Enova-støtte"],["lover","Lover & regler"],...(AI_ENABLED ? [["nyheter","Nyheter"]] : [])].map(([id,lbl])=>(
@@ -1681,7 +1743,7 @@ function KunnskapsHub() {
         {/* TAB 1 – Energimerking forklart */}
         {fane === "energimerking" && (
           <div>
-            <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.1rem",color:C.navyDark,marginBottom:12}}>Energimerking A–G forklart</div>
+            <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.1rem",color:C.navyDark,marginBottom:12}}>Energimerking A–G forklart</div>
 
             {/* Visuell skala. Grensene er AREALAVHENGIGE – her vist for en bolig på 120 m².
                 Kilde: Enovas karakterskala for småhus/leiligheter */}
@@ -1696,11 +1758,11 @@ function KunnskapsHub() {
                 {m:"G",farge:"#9e1a20",maks:"> 317",tekst:"Svært dårlig – høy prioritet"},
               ].map(r => (
                 <div key={r.m} style={{display:"flex",alignItems:"center",gap:10,marginBottom:6}}>
-                  <div style={{width:28,height:28,borderRadius:7,background:r.farge,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:900,fontSize:"0.9rem",flexShrink:0}}>{r.m}</div>
+                  <div style={{width:28,height:28,borderRadius:7,background:r.farge,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:500,fontSize:"0.9rem",flexShrink:0}}>{r.m}</div>
                   <div style={{flex:1,height:10,background:r.farge,borderRadius:100,opacity:0.25,position:"relative"}}>
                     <div style={{position:"absolute",inset:0,background:r.farge,borderRadius:100,width:"100%",opacity:0.85}}/>
                   </div>
-                  <div style={{fontSize:"0.72rem",color:C.navyDark,fontWeight:700,flexShrink:0,width:60,textAlign:"right"}}>{r.maks} kWh</div>
+                  <div style={{fontSize:"0.72rem",color:C.navyDark,fontWeight:500,flexShrink:0,width:60,textAlign:"right"}}>{r.maks} kWh</div>
                 </div>
               ))}
               <div style={{fontSize:"0.7rem",color:C.muted,marginTop:6}}>Tall i kWh/m²/år (levert energi) – eksempel for 120 m² bolig. Grensene er romsligere for små boliger og strengere for store.</div>
@@ -1716,7 +1778,7 @@ function KunnskapsHub() {
                 <div key={x.tittel} style={{display:"flex",gap:12,alignItems:"flex-start",padding:"11px 13px",background:C.section,borderRadius:12}}>
                   <span style={{fontSize:"1.2rem",flexShrink:0}}>{x.ikon}</span>
                   <div>
-                    <div style={{fontWeight:700,fontSize:"0.84rem",color:C.navyDark,marginBottom:3}}>{x.tittel}</div>
+                    <div style={{fontWeight:500,fontSize:"0.84rem",color:C.navyDark,marginBottom:3}}>{x.tittel}</div>
                     <div style={{fontSize:"0.77rem",color:C.muted,lineHeight:1.6}}>{x.tekst}</div>
                   </div>
                 </div>
@@ -1728,7 +1790,7 @@ function KunnskapsHub() {
         {/* TAB 2 – Enova-guiden 2025 */}
         {fane === "enova" && (
           <div>
-            <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.1rem",color:C.navyDark,marginBottom:4}}>Enova-guiden 2025</div>
+            <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.1rem",color:C.navyDark,marginBottom:4}}>Enova-guiden 2025</div>
             <div style={{...S.sub,marginBottom:16}}>Oppdaterte støttebeløp og søknadsveiledning. Søk alltid via enova.no.</div>
 
             {/* Støtteoversikt – Kilde: Enova august 2025 */}
@@ -1749,8 +1811,8 @@ function KunnskapsHub() {
               ].map(x=>(
                 <div key={x.tiltak} style={{borderRadius:10,padding:"11px 13px",background:C.section}}>
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
-                    <div style={{fontWeight:700,fontSize:"0.83rem",color:C.navyDark}}>{x.tiltak}</div>
-                    <div style={{fontWeight:800,fontSize:"0.88rem",color:x.max===0?"#e53e3e":C.green,flexShrink:0}}>{x.max===0?"Ingen støtte":`${x.min.toLocaleString("no")}–${x.max.toLocaleString("no")} kr`}</div>
+                    <div style={{fontWeight:500,fontSize:"0.83rem",color:C.navyDark}}>{x.tiltak}</div>
+                    <div style={{fontWeight:500,fontSize:"0.88rem",color:x.max===0?"#e53e3e":C.green,flexShrink:0}}>{x.max===0?"Ingen støtte":`${x.min.toLocaleString("no")}–${x.max.toLocaleString("no")} kr`}</div>
                   </div>
                   <div style={{fontSize:"0.71rem",color:C.muted,marginTop:3}}>{x.krav}</div>
                 </div>
@@ -1759,57 +1821,44 @@ function KunnskapsHub() {
 
             <div style={{textAlign:"center",fontSize:"0.7rem",color:"#bbb",marginBottom:14}}>Satser per juni 2026 · Maks 100 000 kr per bolig 2025–2028 · Kun helårsbolig (ikke fritidsbolig) · Søk FØR oppstart</div>
 
-            {/* Søknadssteg – steg 1 synlig, resten låst */}
-            <div style={{fontWeight:700,fontSize:"0.9rem",color:C.navyDark,marginBottom:10}}>Slik søker du Enova-støtte – steg for steg</div>
-            <div style={{display:"flex",gap:12,alignItems:"flex-start",marginBottom:12}}>
-              <div style={{width:24,height:24,borderRadius:"50%",background:C.navy,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.72rem",fontWeight:800,flexShrink:0}}>1</div>
-              <div>
-                <div style={{fontWeight:700,fontSize:"0.83rem",color:C.navyDark,marginBottom:2}}>Kontroller at du kvalifiserer</div>
-                <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.55}}>Tiltaket må gjelde din primærbolig. Du kan ikke ha startet arbeidet før søknaden er godkjent.</div>
-              </div>
-            </div>
-
-            {/* Blurred rest with overlay */}
-            <div style={{position:"relative",marginBottom:14}}>
-              <div style={{filter:"blur(3px)",userSelect:"none",pointerEvents:"none",opacity:0.5}}>
-                {[
-                  ["2","Innhent pristilbud","Få minst ett skriftlig tilbud fra godkjent installatør eller håndverker som dokumenterer tiltaket."],
-                  ["3","Søk på enova.no","Gå til enova.no/privat → velg ditt tiltak → fyll ut søknadsskjemaet. Ta vare på søknadsnummeret."],
-                ].map(([nr,tittel,tekst])=>(
-                  <div key={nr} style={{display:"flex",gap:12,alignItems:"flex-start",marginBottom:12}}>
-                    <div style={{width:24,height:24,borderRadius:"50%",background:C.navy,color:C.white,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.72rem",fontWeight:800,flexShrink:0}}>{nr}</div>
-                    <div>
-                      <div style={{fontWeight:700,fontSize:"0.83rem",color:C.navyDark,marginBottom:2}}>{tittel}</div>
-                      <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.55}}>{tekst}</div>
-                    </div>
+            {/* Søknadssteg. Tidligere var steg 2–3 låst bak betalingsmur; nå er alt gratis. */}
+            <div style={{fontWeight:500,fontSize:"0.95rem",color:C.navyDark,marginBottom:12}}>Slik søker du Enova-støtte</div>
+            <ol style={{listStyle:"none",margin:0,padding:0,display:"grid",gap:12}}>
+              {[
+                ["Sjekk at du kvalifiserer","Tiltaket må gjelde boligen du bor i (ikke fritidsbolig). Vinduer, dører og isolering krever byggesøknad før 1. juli 1997."],
+                ["Hent pristilbud","Få et skriftlig tilbud fra installatør eller håndverker, slik at du vet hva tiltaket koster."],
+                ["Søk før arbeidet starter","Søk på enova.no. Fakturaene må være datert etter at du har fått svar, og tilsagnet gjelder i seks måneder."],
+                ["Gjør tiltaket og send sluttrapport","Last opp fakturaene i Enovas portal. Støtten regnes ut fra de faktiske kostnadene og betales ut etterpå."],
+              ].map(([tittel,tekst],i)=>(
+                <li key={tittel} style={{display:"flex",gap:12,alignItems:"flex-start"}}>
+                  <span style={{width:24,height:24,borderRadius:12,background:C.navy,color:C.white,display:"inline-flex",alignItems:"center",justifyContent:"center",fontSize:"0.75rem",flexShrink:0,fontVariantNumeric:"tabular-nums"}}>{i+1}</span>
+                  <div>
+                    <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark,marginBottom:2}}>{tittel}</div>
+                    <div style={{fontSize:"0.84rem",color:C.muted,lineHeight:1.55}}>{tekst}</div>
                   </div>
-                ))}
-                <div style={{fontWeight:700,fontSize:"0.9rem",color:C.navyDark,margin:"16px 0 10px"}}>Vanlige spørsmål om Enova-støtte</div>
-                <div style={{border:`1px solid ${C.border}`,borderRadius:10,padding:"11px 14px",marginBottom:8}}>
-                  <div style={{fontWeight:700,fontSize:"0.81rem",color:C.navyDark,marginBottom:4}}>Kan jeg kombinere flere tiltak i én søknad?</div>
-                  <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.55}}>Ja, du kan søke om støtte til flere tiltak samtidig.</div>
-                </div>
-              </div>
-              <div style={{position:"absolute",inset:0,display:"flex",alignItems:"center",justifyContent:"center"}}>
-                <div style={{background:C.white,borderRadius:14,padding:"16px 20px",boxShadow:"0 8px 32px rgba(27,58,92,0.13)",textAlign:"center",border:`1.5px solid ${C.green}40`,maxWidth:220}}>
-                  <div style={{fontSize:"1.3rem",marginBottom:6}}>🔒</div>
-                  <div style={{fontWeight:800,fontSize:"0.88rem",color:C.navyDark,marginBottom:4}}>Full guide i Energirapport</div>
-                  <div style={{fontSize:"0.73rem",color:C.muted,lineHeight:1.45}}>Komplett søknadsveiledning og FAQ følger med rapporten</div>
-                </div>
-              </div>
+                </li>
+              ))}
+            </ol>
+            <p style={{fontSize:"0.84rem",color:C.muted,lineHeight:1.55,margin:"14px 0 0"}}>
+              Analysen viser hvilke av tiltakene dine som gir støtte, og hvor mye. Rapporten du kan laste ned har en egen side med det du trenger til søknaden.
+            </p>
+            <div style={{display:"flex",gap:10,flexWrap:"wrap",marginTop:16}}>
+              <button type="button" onClick={()=>window.scrollTo({top:0,behavior:"smooth"})}
+                style={{flex:"1 1 200px",minHeight:44,background:C.navy,color:C.white,border:"none",borderRadius:10,fontFamily:"inherit",fontWeight:500,fontSize:"0.92rem",cursor:"pointer"}}>
+                Se hva du kan få i støtte
+              </button>
+              <a href="https://www.enova.no/privat/alle-energitiltak/" target="_blank" rel="noopener noreferrer"
+                style={{flex:"1 1 200px",minHeight:44,display:"flex",alignItems:"center",justifyContent:"center",background:C.section,color:C.navyDark,border:`1px solid ${C.border}`,borderRadius:10,fontWeight:500,fontSize:"0.92rem",textDecoration:"none"}}>
+                Gå til enova.no
+              </a>
             </div>
-
-            <a href="https://www.enova.no/privat/alle-energitiltak/" target="_blank" rel="noopener noreferrer"
-              style={{display:"block",marginTop:14,textAlign:"center",background:`linear-gradient(135deg,${C.green},${C.greenLight})`,color:C.white,borderRadius:10,padding:"12px",fontWeight:700,fontSize:"0.88rem",textDecoration:"none"}}>
-              Søk Enova-støtte på enova.no →
-            </a>
           </div>
         )}
 
         {/* TAB 3 – Lover & regler */}
         {fane === "lover" && (
           <div>
-            <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.1rem",color:C.navyDark,marginBottom:12}}>Lover & regler</div>
+            <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.1rem",color:C.navyDark,marginBottom:12}}>Lover & regler</div>
 
             <div style={{display:"grid",gap:12,marginBottom:18}}>
               {[
@@ -1819,16 +1868,16 @@ function KunnskapsHub() {
                 {tag:"NS-EN ISO 52000",farge:C.gold,tittel:"NS-EN ISO 52000 – Energiytelse i bygninger",tekst:"Europeisk standard som definerer beregningsmetodikk for levert energi, primærenergi og energimerking av bygninger. BoligEffekt bruker en forenklet beregning basert på denne standarden kombinert med norske TEK-historikkdata og klimakorreksjoner.",lenke:"https://www.standard.no"},
               ].map(x=>(
                 <div key={x.tag} style={{border:`1px solid ${C.border}`,borderRadius:12,padding:"14px 16px",borderLeft:`4px solid ${x.farge}`}}>
-                  <span style={{fontSize:"0.68rem",fontWeight:700,letterSpacing:"0.08em",textTransform:"uppercase",color:x.farge}}>{x.tag}</span>
-                  <div style={{fontWeight:700,fontSize:"0.86rem",color:C.navyDark,margin:"4px 0 5px"}}>{x.tittel}</div>
+                  <span style={{fontSize:"0.68rem",fontWeight:500,letterSpacing:"0.08em",textTransform:"none",color:x.farge}}>{x.tag}</span>
+                  <div style={{fontWeight:500,fontSize:"0.86rem",color:C.navyDark,margin:"4px 0 5px"}}>{x.tittel}</div>
                   <div style={{fontSize:"0.77rem",color:C.muted,lineHeight:1.6,marginBottom:8}}>{x.tekst}</div>
-                  <a href={x.lenke} target="_blank" rel="noopener noreferrer" style={{fontSize:"0.72rem",color:C.navy,fontWeight:700,textDecoration:"none"}}>Les mer →</a>
+                  <a href={x.lenke} target="_blank" rel="noopener noreferrer" style={{fontSize:"0.72rem",color:C.navy,fontWeight:500,textDecoration:"none"}}>Les mer →</a>
                 </div>
               ))}
             </div>
 
             {/* Tidslinje */}
-            <div style={{fontWeight:700,fontSize:"0.9rem",color:C.navyDark,marginBottom:12}}>Tidslinje: krav som gjelder deg</div>
+            <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark,marginBottom:12}}>Tidslinje: krav som gjelder deg</div>
             {[
               {ar:"2026",farge:C.gold,tekst:"Frist for EU-landene å innføre EPBD 2024 i nasjonal rett (mai 2026). Norge er i EØS-prosess – endelige norske regler er ikke vedtatt."},
               {ar:"2030",farge:"#f7941d",tekst:"EU-mål: snittforbruket i boligmassen ned 16 %. Minst 55 % av kuttet skal tas i de dårligste byggene – F/G-boliger prioriteres for krav og virkemidler."},
@@ -1836,13 +1885,13 @@ function KunnskapsHub() {
               {ar:"2050",farge:C.navyDark,tekst:"Mål om klimanøytral bygningsmasse i hele EU/EØS. Nullutslippsstandard blir normen for nybygg."},
             ].map(x=>(
               <div key={x.ar} style={{display:"flex",gap:12,alignItems:"flex-start",marginBottom:12}}>
-                <div style={{background:x.farge,color:"#fff",borderRadius:8,padding:"4px 8px",fontSize:"0.72rem",fontWeight:800,flexShrink:0,minWidth:40,textAlign:"center"}}>{x.ar}</div>
+                <div style={{background:x.farge,color:"#fff",borderRadius:8,padding:"4px 8px",fontSize:"0.72rem",fontWeight:500,flexShrink:0,minWidth:40,textAlign:"center"}}>{x.ar}</div>
                 <div style={{fontSize:"0.77rem",color:C.muted,lineHeight:1.55,paddingTop:2}}>{x.tekst}</div>
               </div>
             ))}
 
             <div style={{marginTop:14,background:C.section,borderRadius:10,padding:"11px 14px"}}>
-              <div style={{fontWeight:700,fontSize:"0.8rem",color:C.navyDark,marginBottom:6}}>Offisielle kilder</div>
+              <div style={{fontWeight:500,fontSize:"0.8rem",color:C.navyDark,marginBottom:6}}>Offisielle kilder</div>
               {[
                 ["DIBK.no – Direktoratet for byggkvalitet","https://www.dibk.no"],
                 ["Lovdata – Energimerkeforskriften","https://lovdata.no/dokument/SF/forskrift/2009-12-18-1665"],
@@ -1852,7 +1901,7 @@ function KunnskapsHub() {
                 ["Husbanken – Grønne lån","https://www.husbanken.no/lan/gronne-lan/"],
               ].map(([lbl,href])=>(
                 <a key={lbl} href={href} target="_blank" rel="noopener noreferrer"
-                  style={{display:"block",fontSize:"0.75rem",color:C.navy,fontWeight:600,textDecoration:"none",marginBottom:4}}>
+                  style={{display:"block",fontSize:"0.75rem",color:C.navy,fontWeight:500,textDecoration:"none",marginBottom:4}}>
                   {lbl} →
                 </a>
               ))}
@@ -1865,7 +1914,7 @@ function KunnskapsHub() {
           <div>
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
               <div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.1rem",color:C.navyDark}}>Aktuelt om energi</div>
+                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.1rem",color:C.navyDark}}>Aktuelt om energi</div>
                 <div style={{fontSize:"0.76rem",color:C.muted,marginTop:2}}>KI-generert oppsummering – kan inneholde feil, sjekk kildene</div>
               </div>
               <button
@@ -1887,7 +1936,7 @@ function KunnskapsHub() {
             {nyFeil && !nyLaster && (
               <div style={{background:"#fff3f3",border:"1px solid #fca5a5",borderRadius:12,padding:"16px 18px",textAlign:"center"}}>
                 <div style={{fontSize:"1.3rem",marginBottom:6}}>😕</div>
-                <div style={{fontWeight:700,color:"#dc2626",fontSize:"0.85rem",marginBottom:4}}>Kunne ikke hente nyheter akkurat nå</div>
+                <div style={{fontWeight:500,color:"#dc2626",fontSize:"0.85rem",marginBottom:4}}>Kunne ikke hente nyheter akkurat nå</div>
                 <div style={{fontSize:"0.77rem",color:C.muted}}>Sjekk nettforbindelsen og prøv igjen.</div>
               </div>
             )}
@@ -1897,11 +1946,11 @@ function KunnskapsHub() {
                 {nyheter.map((n, i) => (
                   <div key={i} style={{border:`1px solid ${C.border}`,borderRadius:14,padding:"14px 16px",background:C.white}}>
                     <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",gap:8,marginBottom:6}}>
-                      <div style={{fontWeight:700,fontSize:"0.88rem",color:C.navyDark,lineHeight:1.4}}>{n.tittel}</div>
-                      <span style={{background:C.section,borderRadius:100,padding:"3px 9px",fontSize:"0.67rem",fontWeight:700,color:C.muted,whiteSpace:"nowrap",flexShrink:0}}>{n.dato}</span>
+                      <div style={{fontWeight:500,fontSize:"0.88rem",color:C.navyDark,lineHeight:1.4}}>{n.tittel}</div>
+                      <span style={{background:C.section,borderRadius:100,padding:"3px 9px",fontSize:"0.67rem",fontWeight:500,color:C.muted,whiteSpace:"nowrap",flexShrink:0}}>{n.dato}</span>
                     </div>
                     <div style={{fontSize:"0.78rem",color:C.muted,lineHeight:1.6,marginBottom:8}}>{n.sammendrag}</div>
-                    <div style={{fontSize:"0.7rem",color:C.green,fontWeight:700}}>{n.kilde}</div>
+                    <div style={{fontSize:"0.7rem",color:C.green,fontWeight:500}}>{n.kilde}</div>
                   </div>
                 ))}
               </div>
@@ -1961,9 +2010,9 @@ function ChatbotInnhold() {
       {aapen && (
         <div className="be-chat-window" style={{background:C.white,borderRadius:18,boxShadow:"0 12px 48px rgba(27,58,92,0.18)",border:`1px solid ${C.border}`,display:"flex",flexDirection:"column",overflow:"hidden"}}>
           {/* Header */}
-          <div style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,padding:"12px 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+          <div style={{background:`${C.navy}`,padding:"12px 16px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
             <div>
-              <div style={{color:C.white,fontWeight:700,fontSize:"0.9rem"}}>BoligEffekt Assistent</div>
+              <div style={{color:C.white,fontWeight:500,fontSize:"0.9rem"}}>BoligEffekt Assistent</div>
               <div style={{color:"rgba(255,255,255,0.55)",fontSize:"0.72rem"}}>Energirådgiver – svar på norsk</div>
             </div>
             <button onClick={()=>setAapen(false)} style={{background:"rgba(255,255,255,0.15)",border:"none",color:C.white,borderRadius:8,width:28,height:28,cursor:"pointer",fontSize:"1rem",display:"flex",alignItems:"center",justifyContent:"center"}}>×</button>
@@ -1975,7 +2024,7 @@ function ChatbotInnhold() {
               <div key={i} style={{display:"flex",justifyContent:h.rolle==="user"?"flex-end":"flex-start"}}>
                 <div style={{
                   maxWidth:"82%", padding:"9px 12px", borderRadius:h.rolle==="user"?"14px 14px 4px 14px":"14px 14px 14px 4px",
-                  background:h.rolle==="user"?`linear-gradient(135deg,${C.navy},${C.navyMid})`:C.section,
+                  background:h.rolle==="user"?`${C.navy}`:C.section,
                   color:h.rolle==="user"?C.white:C.navyDark,
                   fontSize:"0.8rem", lineHeight:1.55,
                 }}>
@@ -2009,7 +2058,7 @@ function ChatbotInnhold() {
             <button
               onClick={send}
               disabled={laster||!melding.trim()}
-              style={{background:`linear-gradient(135deg,${C.green},${C.greenLight})`,border:"none",color:C.white,borderRadius:10,width:38,cursor:laster||!melding.trim()?"not-allowed":"pointer",opacity:laster||!melding.trim()?0.5:1,fontSize:"1rem",display:"flex",alignItems:"center",justifyContent:"center"}}
+              style={{background:`${C.green}`,border:"none",color:C.white,borderRadius:10,width:38,cursor:laster||!melding.trim()?"not-allowed":"pointer",opacity:laster||!melding.trim()?0.5:1,fontSize:"1rem",display:"flex",alignItems:"center",justifyContent:"center"}}
             >→</button>
           </div>
         </div>
@@ -2018,7 +2067,7 @@ function ChatbotInnhold() {
       {/* Boble-knapp */}
       <button
         onClick={()=>setAapen(!aapen)}
-        style={{width:52,height:52,borderRadius:"50%",background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,border:"none",color:C.white,fontSize:"1.4rem",cursor:"pointer",boxShadow:"0 6px 20px rgba(27,58,92,0.28)",display:"flex",alignItems:"center",justifyContent:"center",transition:"transform .15s"}}
+        style={{width:52,height:52,borderRadius:"50%",background:`${C.navy}`,border:"none",color:C.white,fontSize:"1.4rem",cursor:"pointer",boxShadow:"0 6px 20px rgba(27,58,92,0.28)",display:"flex",alignItems:"center",justifyContent:"center",transition:"transform .15s"}}
         onMouseEnter={e=>e.currentTarget.style.transform="scale(1.08)"}
         onMouseLeave={e=>e.currentTarget.style.transform=""}
         title="BoligEffekt Assistent"
@@ -2107,6 +2156,14 @@ export default function App() {
     else lagOgVis({ areal: nyttSvar.areal||100, byggeår: nyttSvar.byggeår||1978, boligtype: nyttSvar.boligtype||"enebolig", klimasone: nyttSvar.klimasone||"3", oppvarming: nyttSvar.oppvarming||"direkte_el", vinduer_type: nyttSvar.vinduer_type||"dobbel", isolering_nivå:"normal", antall_etasjer:2, adresse: (nyttSvar.adresse||"").trim() });
   }
 
+  // Forsiden viser første spørsmål direkte. Svaret lagres og quizen fortsetter på steg 2.
+  function startMedSvar(verdi) {
+    track("quiz_started", { fra: "forside" });
+    setSvar({ [STEG[0].id]: verdi });
+    setSteg(1);
+    setSkjerm("enkel");
+  }
+
   function nullstill() {
     setSkjerm("start"); setSteg(0); setSvar({}); setOppvarmingValg([]);
     setResultat(null); setInput(null); setBetalt(false); setSessionId(null);
@@ -2119,12 +2176,12 @@ export default function App() {
       <div style={S.wrap}>
         <div style={{...S.card,textAlign:"center",padding:"36px 24px"}}>
           <div style={{fontSize:"2.6rem",marginBottom:12}}>✅</div>
-          <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1.3rem",color:C.navyDark,marginBottom:10}}>Betalingen er mottatt</div>
+          <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.3rem",color:C.navyDark,marginBottom:10}}>Betalingen er mottatt</div>
           <div style={{fontSize:"0.88rem",color:C.muted,lineHeight:1.7,marginBottom:20}}>
             Vi fant ikke igjen analysen din i denne nettleseren (det kan skje hvis betalingen
             ble fullført i et annet vindu eller en app-nettleser på mobil).<br/><br/>
             Rapporten sendes til e-postadressen du oppga i betalingen. Hvis den ikke dukker opp
-            innen kort tid, kontakt oss på <a href="mailto:kontakt@boligeffekt.no" style={{color:C.navy,fontWeight:700}}>kontakt@boligeffekt.no</a> – så ordner vi det.
+            innen kort tid, kontakt oss på <a href="mailto:kontakt@boligeffekt.no" style={{color:C.navy,fontWeight:500}}>kontakt@boligeffekt.no</a> – så ordner vi det.
           </div>
           <button onClick={nullstill} style={S.btnP}>Til forsiden →</button>
         </div>
@@ -2247,7 +2304,7 @@ export default function App() {
               <div key={steg} className="be-slide-in">
               <div style={{textAlign:"center",marginBottom:32}}>
                 <div style={S.tag}>Spørsmål {steg+1} av {STEG.length}</div>
-                <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"clamp(1.4rem,4.5vw,2rem)",color:C.navyDark,marginBottom:10,lineHeight:1.15}}>{s.tittel}</h2>
+                <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"clamp(1.4rem,4.5vw,2rem)",color:C.navyDark,marginBottom:10,lineHeight:1.15}}>{s.tittel}</h2>
                 <p style={S.sub}>{s.hint}</p>
               </div>
               <div style={S.grid}>
@@ -2260,11 +2317,11 @@ export default function App() {
                       style={{...S.btn(sel),position:"relative"}}
                       onClick={() => toggleOppvarming(v.verdi)}>
                       {sel && (
-                        <span style={{position:"absolute",top:7,right:7,width:18,height:18,borderRadius:"50%",background:C.green,color:"#fff",fontSize:"0.65rem",fontWeight:900,display:"flex",alignItems:"center",justifyContent:"center",boxShadow:`0 2px 6px ${C.green}70`}}>
+                        <span style={{position:"absolute",top:7,right:7,width:18,height:18,borderRadius:"50%",background:C.green,color:"#fff",fontSize:"0.65rem",fontWeight:500,display:"flex",alignItems:"center",justifyContent:"center",boxShadow:`0 2px 6px ${C.green}70`}}>
                           {selIdx+1}
                         </span>
                       )}
-                      <span style={S.ikon}>{v.ikon}</span>{v.label}
+                      {v.label}
                     </button>
                   );
                 })}
@@ -2272,13 +2329,13 @@ export default function App() {
 
               {oppvarmingValg.length >= 2 && (
                 <div style={{...S.card,marginTop:16}}>
-                  <div style={{fontWeight:700,fontSize:"0.85rem",color:C.navyDark,marginBottom:12}}>Fordeling av oppvarmingskilder</div>
+                  <div style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark,marginBottom:12}}>Fordeling av oppvarmingskilder</div>
                   {oppvarmingValg.map((o, i) => (
                     <div key={o.kilde} style={{display:"flex",alignItems:"center",gap:10,marginBottom:10}}>
-                      <span style={{fontSize:"0.78rem",fontWeight:700,color:C.muted,width:60,flexShrink:0}}>{LABELS[i]}</span>
+                      <span style={{fontSize:"0.78rem",fontWeight:500,color:C.muted,width:60,flexShrink:0}}>{LABELS[i]}</span>
                       <span style={{flex:1,fontSize:"0.82rem",color:C.navyDark}}>{OPPVARMING_DATA[o.kilde]?.label || o.kilde}</span>
                       <button onClick={()=>adjustAndel(i,-0.1)} style={{...S.btnG,padding:"4px 10px",fontSize:"0.9rem"}}>−</button>
-                      <span style={{fontWeight:800,fontSize:"0.88rem",color:C.navyDark,width:36,textAlign:"center"}}>{Math.round(o.andel*100)}%</span>
+                      <span style={{fontWeight:500,fontSize:"0.88rem",color:C.navyDark,width:36,textAlign:"center"}}>{Math.round(o.andel*100)}%</span>
                       <button onClick={()=>adjustAndel(i,0.1)} style={{...S.btnG,padding:"4px 10px",fontSize:"0.9rem"}}>+</button>
                     </div>
                   ))}
@@ -2323,7 +2380,7 @@ export default function App() {
               <div key={steg} className="be-slide-in">
                 <div style={{textAlign:"center",marginBottom:24}}>
                   <div style={S.tag}>Spørsmål {steg+1} av {STEG.length}</div>
-                  <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"clamp(1.4rem,4.5vw,2rem)",color:C.navyDark,marginBottom:10,lineHeight:1.15}}>{s.tittel}</h2>
+                  <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"clamp(1.4rem,4.5vw,2rem)",color:C.navyDark,marginBottom:10,lineHeight:1.15}}>{s.tittel}</h2>
                   <p style={S.sub}>{s.hint}</p>
                 </div>
                 <div style={S.card}>
@@ -2366,14 +2423,14 @@ export default function App() {
             <div key={steg} className="be-slide-in">
               <div style={{textAlign:"center",marginBottom:32}}>
                 <div style={S.tag}>Spørsmål {steg+1} av {STEG.length}</div>
-                <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"clamp(1.4rem,4.5vw,2rem)",color:C.navyDark,marginBottom:10,lineHeight:1.15}}>{s.tittel}</h2>
+                <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"clamp(1.4rem,4.5vw,2rem)",color:C.navyDark,marginBottom:10,lineHeight:1.15}}>{s.tittel}</h2>
                 <p style={S.sub}>{s.hint}</p>
               </div>
               <div style={S.grid}>
                 {s.valg.map(v=>(
                   <button key={String(v.verdi)} className="be-choice" style={S.btn(svar[s.id]===v.verdi)} onClick={()=>velg(v.verdi)}>
-                    {svar[s.id]===v.verdi && <span style={{position:"absolute",top:8,right:8,width:18,height:18,borderRadius:"50%",background:C.green,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.6rem",fontWeight:900,color:"#fff",boxShadow:`0 2px 6px ${C.green}80`}}>✓</span>}
-                    <span style={S.ikon}>{v.ikon}</span>{v.label}
+                    {svar[s.id]===v.verdi && <span style={{position:"absolute",top:8,right:8,width:18,height:18,borderRadius:"50%",background:C.green,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.6rem",fontWeight:500,color:"#fff",boxShadow:`0 2px 6px ${C.green}80`}}>✓</span>}
+                    {v.label}
                   </button>
                 ))}
               </div>
@@ -2390,57 +2447,51 @@ export default function App() {
     <>
       <div style={S.app}>
         <Header onHome={nullstill}/>
+        {/* Hero 2.0: første spørsmål rett på forsiden (retning E) */}
+        <section className="be-hero be-in" aria-labelledby="be-hero-tittel">
+          <div>
+            <h1 id="be-hero-tittel" className="be-hero-h1" style={{...S.h1,fontSize:"clamp(2rem,5vw,3.4rem)",lineHeight:1.06,letterSpacing:"-0.02em",marginBottom:20}}>
+              Se hvilket energimerke boligen din har, og hva som lønner seg å gjøre
+            </h1>
+            <p style={{fontSize:"1.12rem",lineHeight:1.6,color:C.muted,margin:"0 0 28px",maxWidth:520}}>
+              Energimerke, tiltak i riktig rekkefølge, kostnad og Enova-støtte. Du ser hele resultatet før vi spør om navn eller telefon.
+            </p>
+            <ul style={{listStyle:"none",margin:0,padding:0,display:"grid",gap:10,color:C.muted}}>
+              {["Gratis, ingen konto","Enova-satser fra august 2025","NS 3031-metodikk"].map(x=>(
+                <li key={x} style={{display:"flex",alignItems:"center",gap:10}}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={C.green} strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>{x}
+                </li>
+              ))}
+            </ul>
+          </div>
+          <div style={{...S.card,marginBottom:0,padding:"28px 24px",boxShadow:"0 8px 24px rgba(0,0,0,0.06)"}}>
+            <div style={{display:"flex",justifyContent:"space-between",fontSize:"0.84rem",color:C.muted}}>
+              <span>Spørsmål 1 av {STEG.length}</span><span>Tar ca. 2 minutter</span>
+            </div>
+            <div role="progressbar" aria-valuemin={0} aria-valuemax={STEG.length} aria-valuenow={1} aria-label={`Spørsmål 1 av ${STEG.length}`} style={{...S.prog,marginTop:10,marginBottom:24}}>
+              <div style={S.fill(100/STEG.length)}/>
+            </div>
+            <fieldset style={{border:0,margin:0,padding:0}}>
+              <legend style={{padding:0,fontFamily:"'Fraunces',Georgia,serif",fontSize:"1.6rem",lineHeight:1.2,color:C.navyDark}}>{STEG[0].tittel}</legend>
+              <div style={{display:"grid",gap:10,marginTop:18}}>
+                {STEG[0].valg.map(v=>(
+                  <button key={v.verdi} type="button" className="be-hero-valg" onClick={()=>startMedSvar(v.verdi)}>{v.label}</button>
+                ))}
+              </div>
+            </fieldset>
+            <p style={{fontSize:"0.84rem",color:C.muted,margin:"16px 0 0"}}>Du kan gå tilbake og endre svar underveis.</p>
+          </div>
+        </section>
+
         <div style={S.wrap}>
-          {/* Hero */}
-          <div className="be-in" style={{textAlign:"center",marginBottom:36,paddingTop:20,position:"relative"}}>
-            <div style={{position:"absolute",top:-30,left:"50%",transform:"translateX(-50%)",width:360,height:280,background:`radial-gradient(circle,${C.green}1A 0%,transparent 68%)`,pointerEvents:"none",zIndex:0}}/>
-            <div style={{position:"relative",zIndex:1}}>
-              <div style={{display:"inline-flex",alignItems:"center",gap:8,background:`${C.green}14`,border:`1px solid ${C.green}30`,borderRadius:100,padding:"6px 16px",marginBottom:18}}>
-                <div style={{width:7,height:7,borderRadius:"50%",background:C.green,flexShrink:0}}/>
-                <span style={{fontSize:"0.7rem",fontWeight:800,letterSpacing:"0.12em",textTransform:"uppercase",color:C.green}}>Gratis energianalyse</span>
-              </div>
-              <h1 style={{...S.h1,fontSize:"clamp(2rem,6vw,2.8rem)",marginBottom:14}}>
-                Hva er energimerket<br/><em style={{fontStyle:"italic",color:C.navy}}>på din bolig?</em>
-              </h1>
-              <p style={{...S.sub,maxWidth:400,margin:"0 auto 20px"}}>Finn energimerke A–G, se hvilke tiltak som lønner seg og hvor mye Enova-støtte du kan få.</p>
-              <div style={{display:"flex",justifyContent:"center",alignItems:"center",gap:20,flexWrap:"wrap"}}>
-                {["Enova-satser fra aug. 2025","NS 3031-metodikk","Helt gratis"].map(x=>(
-                  <span key={x} style={{fontSize:"0.72rem",color:C.muted,display:"flex",alignItems:"center",gap:5}}>
-                    <span style={{color:C.green,fontWeight:900}}>✓</span>{x}
-                  </span>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="be-in-1" style={{display:"grid",gap:14}}>
-            <div className="be-card" style={{...S.card,cursor:"pointer",textAlign:"center",borderTop:`3px solid ${C.green}`,paddingTop:26}} onClick={()=>{ track("quiz_started"); setSkjerm("enkel"); }}>
-              {/* Energy grade color strip */}
-              <div style={{display:"flex",justifyContent:"center",gap:4,marginBottom:18}}>
-                {ENERGIMERKER.map(em=>(
-                  <div key={em.merke} style={{width:30,height:8,borderRadius:3,background:em.farge,opacity:0.7}}/>
-                ))}
-              </div>
-              <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.3rem",color:C.navyDark,marginBottom:6}}>Enkel analyse</div>
-              <div style={{...S.sub,marginBottom:22}}>7 korte spørsmål · 2 minutter · Ingen fagkunnskap nødvendig</div>
-              <button className="be-cta-btn" style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,color:C.white,border:"none",borderRadius:12,padding:"14px 36px",fontWeight:700,fontSize:"0.98rem",fontFamily:"inherit",display:"inline-block",boxShadow:"0 4px 20px rgba(27,58,92,0.30)",letterSpacing:"-0.01em",cursor:"pointer"}}>
-                Start gratis analyse →
-              </button>
-              <div style={{fontSize:"0.74rem",color:C.muted,marginTop:14,display:"flex",alignItems:"center",justifyContent:"center",gap:5}}>
-                <span style={{color:C.gold}}>💡</span>
-                Enova-støtte opptil 100 000 kr · Ingen registrering
-              </div>
-            </div>
-          </div>
-
           {/* ── Slik fungerer det ───────────────────────────── */}
           <div style={{marginTop:44}}>
             <div style={{textAlign:"center",marginBottom:32}}>
               <div style={{display:"inline-flex",alignItems:"center",gap:7,background:`${C.green}18`,borderRadius:24,padding:"5px 14px",marginBottom:14}}>
                 <svg width="7" height="7" viewBox="0 0 7 7"><circle cx="3.5" cy="3.5" r="3.5" fill={C.green}/></svg>
-                <span style={{fontSize:"0.7rem",fontWeight:700,letterSpacing:"0.12em",color:C.green,textTransform:"uppercase"}}>Slik fungerer det</span>
+                <span style={{fontSize:"0.7rem",fontWeight:500,letterSpacing:"0",color:C.green,textTransform:"none"}}>Slik fungerer det</span>
               </div>
-              <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"clamp(1.2rem,3.5vw,1.55rem)",color:C.navyDark,margin:"0 0 10px"}}>Fra bolig til handlingsplan</h2>
+              <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"clamp(1.2rem,3.5vw,1.55rem)",color:C.navyDark,margin:"0 0 10px"}}>Fra bolig til handlingsplan</h2>
               <p style={{fontSize:"0.84rem",color:C.muted,margin:"0 auto",maxWidth:360,lineHeight:1.6}}>Tre enkle steg — resultater basert på norske standarder og Enova-satser for 2025.</p>
             </div>
 
@@ -2448,7 +2499,7 @@ export default function App() {
 
               {/* Steg 1 */}
               <div className="be-card" style={{background:C.white,borderRadius:22,padding:"28px 20px 24px",textAlign:"center",boxShadow:"0 2px 20px rgba(27,58,92,0.07)",overflow:"hidden",position:"relative"}}>
-                <div style={{position:"absolute",top:0,left:0,right:0,height:3,background:`linear-gradient(90deg,${C.navy},${C.navyMid})`}}/>
+                <div style={{position:"absolute",top:0,left:0,right:0,height:3,background:`${C.navy}`}}/>
                 <div style={{marginBottom:18,display:"flex",justifyContent:"center",alignItems:"center",height:80}}>
                   <svg width="76" height="76" viewBox="0 0 76 76" fill="none">
                     <path d="M38 8L8 34h7v28h46V34h7L38 8z" fill={`${C.navy}0f`} stroke={C.navy} strokeWidth="2" strokeLinejoin="round"/>
@@ -2467,13 +2518,13 @@ export default function App() {
                     <path d="M53.5 17c0-2 1.5-2 1.5-4s-1.5-2-1.5-4" stroke={C.muted} strokeWidth="1.2" strokeLinecap="round" fill="none" opacity="0.4"/>
                   </svg>
                 </div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>7 korte spørsmål om boligen</div>
+                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>7 korte spørsmål om boligen</div>
                 <div style={{fontSize:"0.8rem",color:C.muted,lineHeight:1.65}}>Boligtype, byggeår, areal og oppvarming. Tar under 2 minutter — ingen fagkunnskap nødvendig.</div>
               </div>
 
               {/* Steg 2 */}
               <div className="be-card" style={{background:C.white,borderRadius:22,padding:"28px 20px 24px",textAlign:"center",boxShadow:"0 2px 20px rgba(27,58,92,0.07)",overflow:"hidden",position:"relative"}}>
-                <div style={{position:"absolute",top:0,left:0,right:0,height:3,background:`linear-gradient(90deg,${C.green},${C.greenLight})`}}/>
+                <div style={{position:"absolute",top:0,left:0,right:0,height:3,background:`${C.green}`}}/>
                 <div style={{marginBottom:18,display:"flex",justifyContent:"center",alignItems:"center",height:80}}>
                   <svg width="68" height="76" viewBox="0 0 68 76" fill="none">
                     {[
@@ -2493,13 +2544,13 @@ export default function App() {
                     ))}
                   </svg>
                 </div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>Energimerke A–G</div>
+                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>Energimerke A–G</div>
                 <div style={{fontSize:"0.8rem",color:C.muted,lineHeight:1.65}}>Beregnet etter NS-EN ISO 52000 og EPBD 2024. Gratis og øyeblikkelig — se hvor du står.</div>
               </div>
 
               {/* Steg 3 */}
               <div className="be-card" style={{background:C.white,borderRadius:22,padding:"28px 20px 24px",textAlign:"center",boxShadow:"0 2px 20px rgba(27,58,92,0.07)",overflow:"hidden",position:"relative"}}>
-                <div style={{position:"absolute",top:0,left:0,right:0,height:3,background:`linear-gradient(90deg,${C.gold},#f5a623)`}}/>
+                <div style={{position:"absolute",top:0,left:0,right:0,height:3,background:`${C.gold}`}}/>
                 <div style={{marginBottom:18,display:"flex",justifyContent:"center",alignItems:"center",height:80}}>
                   <svg width="76" height="76" viewBox="0 0 76 76" fill="none">
                     <rect x="8" y="8" width="40" height="54" rx="5" fill={`${C.navy}0d`} stroke={C.navy} strokeWidth="1.5"/>
@@ -2518,7 +2569,7 @@ export default function App() {
                     <path d="M70 44l.7 1.7 1.7.7-1.7.7-.7 1.7-.7-1.7-1.7-.7 1.7-.7z" fill={C.gold} opacity="0.5"/>
                   </svg>
                 </div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>Sparepotensial og støtte</div>
+                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>Sparepotensial og støtte</div>
                 <div style={{fontSize:"0.8rem",color:C.muted,lineHeight:1.65}}>Tilpassede tiltak, Enova-støtte opptil 100 000 kr og full ROI-analyse med tilbakebetalingstid.</div>
               </div>
 
@@ -2544,8 +2595,8 @@ export default function App() {
       {modal && (
         <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.55)",zIndex:2000,display:"flex",alignItems:"center",justifyContent:"center",padding:20}} onClick={()=>setModal(null)} onKeyDown={e=>e.key==="Escape"&&setModal(null)}>
           <div role="dialog" aria-modal="true" aria-label={MODAL_INNHOLD[modal].tittel} style={{background:C.white,borderRadius:20,maxWidth:500,width:"100%",maxHeight:"85dvh",display:"flex",flexDirection:"column",overflow:"hidden",boxShadow:"0 24px 80px rgba(0,0,0,0.25)"}} onClick={e=>e.stopPropagation()}>
-            <div style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,padding:"18px 24px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-              <div style={{color:C.white,fontWeight:700,fontSize:"1rem"}}>{MODAL_INNHOLD[modal].tittel}</div>
+            <div style={{background:`${C.navy}`,padding:"18px 24px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+              <div style={{color:C.white,fontWeight:500,fontSize:"1rem"}}>{MODAL_INNHOLD[modal].tittel}</div>
               <button onClick={()=>setModal(null)} style={{background:"rgba(255,255,255,0.15)",border:"none",color:C.white,borderRadius:8,width:32,height:32,cursor:"pointer",fontSize:"1.2rem",display:"flex",alignItems:"center",justifyContent:"center"}}>×</button>
             </div>
             <div style={{padding:32,overflowY:"auto"}}>

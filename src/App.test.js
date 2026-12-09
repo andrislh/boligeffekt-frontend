@@ -1,7 +1,7 @@
 // @vercel/analytics leveres som ESM og kan ikke lastes av Jest i CRA – den trengs ikke i testene.
 jest.mock("@vercel/analytics", () => ({ track: jest.fn() }));
 
-import { beregnEnergi, beregnTiltak, karakterFor } from "./App";
+import { beregnEnergi, beregnTiltak, karakterFor, planSteg } from "./App";
 
 // Referanseboliger. Disse testene låser dagens modell, slik at en endring i
 // beregningen må gjøres bevisst (oppdater forventningen og skriv hvorfor).
@@ -75,6 +75,27 @@ describe("Enova-regler", () => {
   });
 });
 
+describe("plan steg for steg", () => {
+  test("merket blir aldri dårligere for hvert steg, og siste steg gir samme merke som totalen", () => {
+    const { r, tiltak } = analyse(bolig());
+    const valgte = tiltak.filter(t => t.anbefalt);
+    const plan = planSteg(r, valgte);
+    expect(plan).toHaveLength(valgte.length);
+    for (let i = 1; i < plan.length; i++) expect(plan[i].kwhEtter).toBeLessThanOrEqual(plan[i - 1].kwhEtter);
+    // Samme formel som OppgraderingsFlow bruker for totalen
+    const fast = r.fastLevertPerM2 ?? 59;
+    const oppv = r.oppvLevertPerM2 ?? Math.max(r.kwhPerM2 - fast, 10);
+    const pct = 1 - valgte.reduce((p, t) => p * (1 - (t.kWh_pct || 0)), 1);
+    const totalt = karakterFor(Math.round(fast + oppv * (1 - pct)), r.areal);
+    expect(plan[plan.length - 1].merkeEtter.merke).toBe(totalt.merke);
+  });
+
+  test("ingen valgte tiltak gir tom plan", () => {
+    const { r } = analyse(bolig());
+    expect(planSteg(r, [])).toEqual([]);
+  });
+});
+
 describe("brukerflyt", () => {
   const { render, screen, fireEvent, act } = require("@testing-library/react");
 
@@ -93,8 +114,8 @@ describe("brukerflyt", () => {
     delete process.env.REACT_APP_FREE_MODE;
     render(<GratisApp />);
     const klikk = tekst => { fireEvent.click(screen.getByText(tekst, { exact: false })); act(() => { jest.advanceTimersByTime(400); }); };
-    klikk("Start gratis analyse");
-    klikk("Enebolig");
+    // Første spørsmål står direkte på forsiden (designretning E).
+    fireEvent.click(screen.getByRole("button", { name: "Enebolig" })); act(() => { jest.advanceTimersByTime(400); });
     klikk("1970–1986");
     klikk("120–180 m²");
     klikk("Oslo / Innlandet");
@@ -104,9 +125,10 @@ describe("brukerflyt", () => {
     klikk("Hopp over og generer rapport");
     expect(screen.getByRole("heading", { name: /Merke [A-G]/ })).toBeInTheDocument();
     expect(screen.getByText(/Se tiltakene som lønner seg/)).toBeInTheDocument();
-    expect(screen.queryByText("Velg dine tiltak")).toBeNull();
+    expect(screen.queryByText("Juster tiltakene i planen")).toBeNull();
     klikk("Se tiltakene som lønner seg");
-    expect(screen.getByText("Velg dine tiltak")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /Din plan fra [A-G] til [A-G]/ })).toBeInTheDocument();
+    expect(screen.getByText("Juster tiltakene i planen")).toBeInTheDocument();
     jest.useRealTimers();
   });
 });
