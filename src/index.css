@@ -30,10 +30,8 @@ body {
 }
 
 @keyframes be-grade-reveal {
-  0%   { opacity: 0; transform: scale(0.45) rotate(-12deg); }
-  55%  { opacity: 1; transform: scale(1.12) rotate(3deg); }
-  75%  { transform: scale(0.95) rotate(-1deg); }
-  100% { opacity: 1; transform: scale(1) rotate(0deg); }
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes be-pop {
@@ -118,7 +116,7 @@ body {
 /* Shimmer CTA */
 .be-cta-btn {
   background-size: 200% auto !important;
-  animation: be-glow-pulse 3s ease-in-out infinite;
+  animation: none; /* unslop: ingen pulserende glød */
   transition: transform 0.18s cubic-bezier(.22,1,.36,1), opacity 0.15s ease !important;
 }
 .be-cta-btn:active {
@@ -311,4 +309,29 @@ a:focus-visible {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ═══════════════════════════════════
+   FORSIDE 2.0: første spørsmål i toppen (retning E)
+═══════════════════════════════════ */
+.be-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 48px;
+  align-items: center;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 72px 24px 64px;
+}
+.be-hero-valg {
+  width: 100%; min-height: 52px; display: flex; align-items: center; padding: 0 16px;
+  border-radius: 10px; border: 1px solid rgba(31,27,22,0.14); background: #fff;
+  font: inherit; font-size: 1rem; color: #1F1B16; text-align: left; cursor: pointer;
+  transition: background-color .15s cubic-bezier(0.22,1,0.36,1);
+}
+.be-hero-valg:hover { background: #EFE9DF; }
+.be-hero-valg:active { transform: scale(0.98); }
+.be-hero-valg:focus-visible { outline: 2px solid #1B3A5C; outline-offset: 2px; }
+@media (max-width: 860px) {
+  .be-hero { grid-template-columns: 1fr; gap: 32px; padding: 40px 18px 32px; }
 }
