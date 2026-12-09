@@ -4,6 +4,11 @@ import { track } from "@vercel/analytics";
 const BACKEND = process.env.REACT_APP_BACKEND_URL || "http://localhost:4000";
 const PAKKE = { navn: "Komplett rapport", pris: 399, beløp: 39900 };
 const FREE_MODE = process.env.REACT_APP_FREE_MODE === "true";
+const ENOVA_MAKS_PER_BOLIG = 100000;
+// KI-chat og KI-nyheter vises bare når REACT_APP_AI_ENABLED=true.
+// Skrudd av som standard fordi backend svarte HTTP 500 i produksjon (des. 2026).
+const AI_ENABLED = process.env.REACT_APP_AI_ENABLED === "true";
+const kr = n => `${Math.round(n).toLocaleString("nb-NO")} kr`;
 
 // ─────────────────────────────────────────────
 // BEREGNINGSDATA
@@ -92,7 +97,7 @@ function karakterGrenser(BRA) {
     { merke: "G", maks: Infinity },
   ];
 }
-function karakterFor(kwhPerM2, BRA) {
+export function karakterFor(kwhPerM2, BRA) {
   const g = karakterGrenser(BRA).find(x => kwhPerM2 <= x.maks);
   return ENERGIMERKER.find(e => e.merke === (g ? g.merke : "G")) || ENERGIMERKER[6];
 }
@@ -136,7 +141,7 @@ const SYSTEMFAKTOR = {
   biokjel:       { romoppv: 1.18, tappevann: 1.00 },
 };
 
-function beregnEnergi(input) {
+export function beregnEnergi(input) {
   const { areal, byggeår, oppvarming, boligtype, klimasone, isolering_nivå, vinduer_type, antall_etasjer } = input;
   const bygData = BYGGEÅR_DATA.find(b => byggeår >= b.fra && byggeår <= b.til) || BYGGEÅR_DATA[0];
   const klima   = KLIMASONER.find(k => k.id === klimasone) || KLIMASONER[2];
@@ -212,7 +217,7 @@ function beregnEnergi(input) {
            u_vegg, u_tak, u_vindu, lufttetthet, weightedCost,
            strømkostnad: Math.round(totalKwh * weightedCost) };
 }
-function beregnTiltak(resultat, input) {
+export function beregnTiltak(resultat, input) {
   // Worse energy grade → more urgent → higher effective priority thresholds
   const gradeFaktor = { A: 0.6, B: 0.75, C: 0.9, D: 1.0, E: 1.4, F: 1.8, G: 2.2 }[resultat.merke.merke] || 1.0;
 
@@ -248,8 +253,13 @@ function beregnTiltak(resultat, input) {
     const besparelse_kr = t.id === "solceller"
       ? Math.round(7 * 850 * 0.90)
       : Math.round((resultat.oppvarmingKwh || 0) * t.kWh_pct * resultat.weightedCost);
-    const støtte_snitt  = Math.round((støtte_min + støtte_max) / 2);
     const kostnad_snitt = Math.round((t.kostnad_min + t.kostnad_max) / 2);
+    // Estimert Enova-støtte: Enova gir 25 % av kostnaden opp til makssatsen.
+    // Solceller: 2 500 kr/kW for det samme 7 kW-anlegget som besparelsen bygger på.
+    // Feltet heter fortsatt støtte_snitt fordi backend/PDF leser det navnet.
+    const støtte_snitt  = støtte_max <= 0 ? 0
+      : t.id === "solceller" ? Math.min(7 * 2500, støtte_max)
+      : Math.min(Math.round(kostnad_snitt * 0.25 / 500) * 500, støtte_max);
     const netto         = kostnad_snitt - støtte_snitt;
     const tilbake       = besparelse_kr > 0 ? Math.round(netto / besparelse_kr) : 99;
     const effTerskel    = Math.round(t.prioritet_terskel * gradeFaktor);
@@ -288,7 +298,7 @@ function lagId(input)    { return btoa(JSON.stringify(input)).slice(0, 40); }
 const STEG = [
   { id: "boligtype",    tittel: "Hva slags bolig har du?",      hint: "Påvirker varmetap og relevante tiltak",         valg: BOLIGTYPER.map(b => ({ label: b.label, verdi: b.id, ikon: b.ikon })) },
   { id: "byggeår",      tittel: "Når ble boligen bygget?",       hint: "Byggeår bestemmer isolasjonsstandard",
-    valg: [{ label:"Før 1950",verdi:1940,ikon:"🏚️"},{label:"1950–1969",verdi:1960,ikon:"🏠"},{label:"1970–1986",verdi:1978,ikon:"🏡"},{label:"1987–2007",verdi:1995,ikon:"🏘️"},{label:"2008–2017",verdi:2012,ikon:"🏗️"},{label:"Etter 2017",verdi:2020,ikon:"✨"}] },
+    valg: [{ label:"Før 1950",verdi:1940,ikon:"🏚️"},{label:"1950–1969",verdi:1960,ikon:"🏠"},{label:"1970–1986",verdi:1978,ikon:"🏡"},{label:"1987–1996",verdi:1992,ikon:"🏘️"},{label:"1997–2007",verdi:2002,ikon:"🏡"},{label:"2008–2017",verdi:2012,ikon:"🏗️"},{label:"Etter 2017",verdi:2020,ikon:"✨"}] },
   { id: "areal",        tittel: "Hva er boligarealet?",          hint: "Oppvarmet bruksareal (BRA)",
     valg: [{label:"Under 50 m²",verdi:40,ikon:"📦"},{label:"50–80 m²",verdi:65,ikon:"🏠"},{label:"80–120 m²",verdi:100,ikon:"🏡"},{label:"120–180 m²",verdi:150,ikon:"🏘️"},{label:"180–250 m²",verdi:215,ikon:"🏰"},{label:"Over 250 m²",verdi:300,ikon:"🏯"}] },
   { id: "klimasone",    tittel: "Hvor i Norge bor du?",          hint: "Klimasonen påvirker energibehovet betydelig",    valg: KLIMASONER.map(k => ({ label: k.label.split("(")[0].trim(), verdi: k.id, ikon: "📍" })) },
@@ -491,7 +501,7 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
             {feil && <div style={{color:"#DC2626",fontSize:"0.8rem",marginTop:6,display:"flex",alignItems:"center",gap:4}}><span>⚠</span>{feil}</div>}
           </div>
           <div style={{background:C.section,borderRadius:10,padding:"10px 14px",marginBottom:12,fontSize:"0.78rem",color:C.muted,lineHeight:1.55,textAlign:"center"}}>
-            En offisiell energirådgiver koster <strong style={{color:C.navyDark}}>9 000–20 000 kr</strong>. Få et detaljert energiestimat med tiltaksplan for <strong style={{color:C.navyDark}}>399 kr</strong>.
+            Få et detaljert energiestimat med prioritert tiltaksplan, Enova-støtte og besparelse for <strong style={{color:C.navyDark}}>399 kr</strong>.
           </div>
           <div style={{display:"flex",justifyContent:"center",gap:16,marginBottom:12}}>
             {[{i:"💳",t:"Kortbetaling"},{i:"🔒",t:"Stripe"},{i:"📄",t:"PDF på e-post"}].map(x=>(
@@ -537,7 +547,8 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
 // OPPGRADERINGSFLOW (Premium – interaktiv 3-steg)
 // ─────────────────────────────────────────────
 function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNullstill }) {
-  const [steg, setSteg]     = useState(1);
+  // Steg 0 = resultat (energimerket), 1 = tiltaksvalg, 2 = sammenligning, 3 = sendt
+  const [steg, setSteg]     = useState(0);
   const [valgte, setValgte] = useState(
     () => new Set(resultat.tiltak.filter(t => t.anbefalt).map(t => t.id))
   );
@@ -549,12 +560,14 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
   const [leadLaster, setLeadLaster] = useState(false);
   const [leadTid, setLeadTid]       = useState("");
   const [leadSamtykke, setLeadSamtykke] = useState(false);
+  const [leadFeil, setLeadFeil]     = useState("");
   const [freeEpost, setFreeEpost]   = useState("");
   const epost = epostProp || freeEpost;
 
   const valgTiltak  = resultat.tiltak.filter(t => valgte.has(t.id));
   const totInv      = valgTiltak.reduce((s, t) => s + t.kostnad_snitt, 0);
-  const totStøtte   = valgTiltak.reduce((s, t) => s + t.støtte_snitt, 0);
+  // Enova gir maks 100 000 kr per bolig (2025–2028)
+  const totStøtte   = Math.min(valgTiltak.reduce((s, t) => s + t.støtte_snitt, 0), ENOVA_MAKS_PER_BOLIG);
   const netto       = totInv - totStøtte;
   const totBes      = valgTiltak.reduce((s, t) => s + t.besparelse_kr, 0);
   const breakEven   = totBes > 0 ? Math.round(netto / totBes) : "–";
@@ -601,7 +614,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
     setSender(false);
   }
 
-  const stegLabels = ["Tiltaksvalg", "Sammenligning", "Rapport sendt"];
+  const stegLabels = ["Resultat", "Tiltak", "Sammenligning"];
   const skjermSteg2Forbehold = steg === 2 ? <Forbehold resultat={resultat}/> : null;
 
   return (
@@ -623,24 +636,61 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                 <div style={{display:"flex",alignItems:"center",gap:5}}>
                   <div style={{
                     width:26,height:26,borderRadius:"50%",flexShrink:0,
-                    background: i+1 < steg ? C.green : i+1 === steg ? `linear-gradient(135deg,${C.navy},${C.navyMid})` : C.section,
-                    color: i+1 <= steg ? C.white : C.muted,
+                    background: i < steg ? C.green : i === steg ? `linear-gradient(135deg,${C.navy},${C.navyMid})` : C.section,
+                    color: i <= steg ? C.white : C.muted,
                     display:"flex",alignItems:"center",justifyContent:"center",
                     fontSize:"0.78rem",fontWeight:800,
-                  }}>{i+1 < steg ? "✓" : i+1}</div>
-                  <span style={{fontSize:"0.76rem",fontWeight:i+1===steg?700:400,color:i+1===steg?C.navyDark:C.muted,whiteSpace:"nowrap"}}>{lbl}</span>
+                  }}>{i < steg ? "✓" : i+1}</div>
+                  <span style={{fontSize:"0.76rem",fontWeight:i===steg?700:400,color:i===steg?C.navyDark:C.muted,whiteSpace:"nowrap"}}>{lbl}</span>
                 </div>
-                {i < 2 && <div style={{width:24,height:2,background:i+1<steg?C.green:C.border,flexShrink:0}}/>}
+                {i < 2 && <div style={{width:24,height:2,background:i<steg?C.green:C.border,flexShrink:0}}/>}
               </React.Fragment>
             ))}
           </div>
+        )}
+
+        {/* ── STEG 0: Resultat – energimerket først ── */}
+        {steg === 0 && (
+          <>
+            <div className="be-in" style={{...S.card,background:`linear-gradient(150deg,${resultat.merke.farge}14 0%,${C.white} 55%)`,border:`1.5px solid ${resultat.merke.farge}35`}}>
+              <div style={S.tag}>Steg 1 av 3 · Ditt resultat</div>
+              <div className="be-merke-row" style={{display:"flex",alignItems:"center",gap:20,marginBottom:22}}>
+                <Merke m={resultat.merke} stor reveal/>
+                <div>
+                  <div style={{fontSize:"0.78rem",color:C.muted,fontWeight:700}}>Estimert energimerke</div>
+                  <h1 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.8rem",color:C.navyDark,lineHeight:1,margin:"4px 0 0"}}>Merke {resultat.merke.merke}</h1>
+                  <div style={{fontSize:"0.85rem",color:C.muted,marginTop:6}}>{resultat.kwhPerM2} kWh/m²/år · {resultat.merke.epbd}</div>
+                </div>
+              </div>
+              <Skala merke={resultat.merke}/>
+              <div className="be-grid-2" style={{gap:10,marginTop:18}}>
+                <div style={{background:C.section,borderRadius:12,padding:"12px 14px"}}>
+                  <div style={{fontSize:"0.75rem",color:C.muted,fontWeight:700}}>Estimert energikostnad</div>
+                  <div style={{fontSize:"1.1rem",fontWeight:800,color:C.navyDark}}>ca. {(resultat.strømkostnad||0).toLocaleString("no")} kr/år</div>
+                </div>
+                {resultat.merkePotensial && (
+                  <div style={{background:C.section,borderRadius:12,padding:"12px 14px"}}>
+                    <div style={{fontSize:"0.75rem",color:C.muted,fontWeight:700}}>Mulig med anbefalte tiltak</div>
+                    <div style={{fontSize:"1.1rem",fontWeight:800,color:C.navyDark}}>Merke {resultat.merkePotensial.merke}</div>
+                  </div>
+                )}
+              </div>
+              <div style={{fontSize:"0.78rem",color:C.muted,marginTop:14,lineHeight:1.5}}>
+                Estimat med normert Oslo-klima og Enovas arealavhengige karakterskala – ikke en offisiell energiattest.
+              </div>
+            </div>
+            <button className="be-btn-p" style={{...S.btnP,marginBottom:16}} onClick={() => { track("tiltak_viewed", { grade: resultat.merke.merke }); setSteg(1); }}>
+              Se tiltakene som lønner seg →
+            </button>
+            <Forbehold resultat={resultat}/>
+          </>
         )}
 
         {/* ── STEG 1: Tiltaksvalg ── */}
         {steg === 1 && (
           <>
             <div style={S.card}>
-              <div style={S.tag}>Steg 1 av 2</div>
+              <div style={S.tag}>Steg 2 av 3</div>
               <div style={S.h2}>Velg dine tiltak</div>
               <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene for din bolig</div>
               <div style={{display:"flex",gap:8,marginBottom:16}}>
@@ -692,6 +742,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
             >
               Se sammenligning ({valgte.size} valgt) →
             </button>
+            <button style={{...S.btnG,width:"100%",textAlign:"center",marginBottom:16}} onClick={() => setSteg(0)}>← Tilbake til energimerket</button>
           </>
         )}
 
@@ -699,7 +750,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
         {steg === 2 && (
           <>
             <div style={S.card}>
-              <div style={S.tag}>Steg 2 av 2</div>
+              <div style={S.tag}>Steg 3 av 3</div>
               <div style={S.h2}>Din kombinasjonsanalyse</div>
               <div style={{...S.sub,marginBottom:16}}>{valgte.size} tiltak valgt</div>
               <div style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,borderRadius:14,padding:"18px",marginBottom:16}}>
@@ -707,8 +758,8 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                   {[
                     {l:"Total årsbesparelse",v:`${totBes.toLocaleString("no")} kr`,c:C.greenLight},
                     {l:"Tilbakebetalingstid", v:`${breakEven}${typeof breakEven==="number"?" år":""}`,c:C.white},
-                    {l:"Total Enova-støtte",  v:`${Math.round(totStøtte/1000)} 000 kr`,c:C.greenLight},
-                    {l:"Netto kostnad",       v:`${Math.round(netto/1000)} 000 kr`,c:"rgba(255,255,255,0.8)"},
+                    {l:"Estimert Enova-støtte",v:kr(totStøtte),c:C.greenLight},
+                    {l:"Netto kostnad",       v:kr(netto),c:"rgba(255,255,255,0.8)"},
                   ].map(x=>(
                     <div key={x.l}>
                       <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.5)",fontWeight:700,textTransform:"uppercase",letterSpacing:"0.04em",marginBottom:3}}>{x.l}</div>
@@ -750,7 +801,8 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
 
               <EnovaBenchmark byggeår={input?.byggeår} dittMerke={resultat.merke.merke}/>
 
-              <div style={{fontWeight:700,fontSize:"0.82rem",color:C.navyDark,marginBottom:10}}>Enova-støtte per tiltak</div>
+              <div style={{fontWeight:700,fontSize:"0.82rem",color:C.navyDark,marginBottom:4}}>Enova-støtte per tiltak</div>
+              <div style={{fontSize:"0.75rem",color:C.muted,marginBottom:10}}>Estimert som 25 % av typisk kostnad, begrenset av Enovas makssats per tiltak og 100 000 kr per bolig.</div>
               {valgTiltak.map(t => (
                 <div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 0",borderBottom:`1px solid ${C.section}`}}>
                   <div>
@@ -758,8 +810,14 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                     <div style={{fontSize:"0.74rem",color:C.muted}}>~{t.besparelse_kr.toLocaleString("no")} kr/år · {t.tilbakebetaling<=30?`${t.tilbakebetaling} år tilbakebetaling`:"Lang sikt"}</div>
                   </div>
                   <div style={{textAlign:"right",flexShrink:0}}>
-                    <div style={{fontSize:"0.67rem",color:C.muted}}>Enova inntil</div>
-                    <div style={{fontWeight:800,color:C.green,fontSize:"0.9rem"}}>{(t.støtte_max/1000).toFixed(0)}k kr</div>
+                    {t.støtte_snitt > 0 ? (
+                      <>
+                        <div style={{fontSize:"0.67rem",color:C.muted}}>Enova, ca.</div>
+                        <div style={{fontWeight:800,color:C.green,fontSize:"0.9rem"}}>{kr(t.støtte_snitt)}</div>
+                      </>
+                    ) : (
+                      <div style={{fontSize:"0.72rem",color:C.muted}}>Ingen Enova-støtte</div>
+                    )}
                   </div>
                 </div>
               ))}
@@ -860,21 +918,31 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                     style={{...S.btnP,background:`linear-gradient(135deg,${C.green},${C.greenLight})`,boxShadow:`0 6px 20px ${C.green}44`,opacity:(leadLaster||!leadSamtykke)?0.6:1}}
                     disabled={leadLaster || !leadSamtykke}
                     onClick={async () => {
-                      if (!leadNavn.trim() || !leadTlf.trim() || !leadSamtykke) return;
+                      if (!leadNavn.trim()) { setLeadFeil("Skriv inn navnet ditt."); return; }
+                      if (leadTlf.replace(/[^0-9]/g, "").length < 8) { setLeadFeil("Skriv inn et gyldig telefonnummer (8 sifre)."); return; }
+                      if (!leadSamtykke) return;
+                      setLeadFeil("");
                       setLeadLaster(true);
                       track("lead_requested", { grade: resultat.merke.merke });
                       const region = (input?.adresse || "").trim() || (KLIMASONER.find(k=>k.id===input?.klimasone)?.label) || "";
                       try {
-                        await fetch(`${BACKEND}/api/lead`, {
+                        const res = await fetch(`${BACKEND}/api/lead`, {
                           method:"POST", headers:{"Content-Type":"application/json"},
-                          body: JSON.stringify({ navn:leadNavn, telefon:leadTlf, epost, merke:resultat.merke.merke, tiltak:valgTiltak.map(t=>t.navn), region, tidsramme:leadTid, samtykke:leadSamtykke }),
+                          body: JSON.stringify({ navn:leadNavn.trim(), telefon:leadTlf.trim(), epost, merke:resultat.merke.merke, tiltak:valgTiltak.map(t=>t.navn), region, tidsramme:leadTid, samtykke:leadSamtykke }),
                         });
-                      } catch(_) {}
-                      setLeadSendt(true); setLeadLaster(false);
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok || data.feil) throw new Error(data.feil || `HTTP ${res.status}`);
+                        setLeadSendt(true);
+                      } catch(_) {
+                        // Vis feilen – tidligere ble «Takk!» vist selv om leaden gikk tapt.
+                        setLeadFeil("Vi fikk ikke sendt forespørselen. Prøv igjen, eller send oss en e-post på kontakt@boligeffekt.no.");
+                      }
+                      setLeadLaster(false);
                     }}
                   >
                     {leadLaster ? "Sender…" : "Ja, kontakt meg →"}
                   </button>
+                  {leadFeil && <div role="alert" style={{color:"#B42318",fontSize:"0.8rem",marginTop:8}}>{leadFeil}</div>}
                   <div style={{fontSize:"0.68rem",color:C.muted,marginTop:8,textAlign:"center"}}>Gratis og uforpliktende. Du kan trekke samtykket når som helst.</div>
                 </>
               )}
@@ -954,7 +1022,11 @@ function EpbdStatus({ dagensMerke, nyttMerke }) {
           borderRadius:12,padding:"12px 14px",fontSize:"0.82rem",color:C.navyDark,lineHeight:1.55,
         }}>
           <strong>Med valgte tiltak (nytt estimat: merke {nyttMerke}):</strong> Boligen flyttes
-          {idx(nyttMerke) <= idx("E") ? " ut av gruppen som mest sannsynlig prioriteres for fremtidige krav" : " i riktig retning, men ligger fortsatt i den mest utsatte gruppen"}.
+          {!utsatt
+            ? " i riktig retning og står sterkere hvis kravene til boliger skjerpes"
+            : idx(nyttMerke) <= idx("E")
+            ? " ut av gruppen som mest sannsynlig prioriteres for fremtidige krav"
+            : " i riktig retning, men ligger fortsatt i den mest utsatte gruppen"}.
         </div>
       )}
     </div>
@@ -1060,7 +1132,7 @@ function Forbehold({ resultat }) {
       </button>
       {åpen && (
         <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.65,marginTop:10}}>
-          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Dette er et estimat, ikke et offisielt energimerke.</strong> Offisiell energiattest krever godkjent energirådgiver og registrering hos Enova. Karakter A krever i tillegg gjennomført tetthetskontroll.</p>
+          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Dette er et estimat, ikke et offisielt energimerke.</strong> Offisiell energiattest registreres hos Enova – du kan lage den selv eller få hjelp av en energirådgiver. Karakter A krever i tillegg gjennomført tetthetskontroll.</p>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> beregnes med normert Oslo-klima og arealavhengige karaktergrenser (Enovas skala for småhus/leiligheter) – slik det offisielle merket gjøres. Klimasonen du valgte påvirker kun kostnadsestimatet. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Økonomien</strong> bruker strømpris {(resultat?.weightedCost ?? 1.4).toFixed(2).replace(".",",")} kr/kWh (SSB-nivå inkl. nettleie og avgifter), typiske håndverkerpriser og antar at tiltakene utføres fagmessig. Besparelser ved kombinasjon av tiltak er beregnet multiplikativt (tiltak overlapper – to tiltak på 20 % gir 36 %, ikke 40 %). Solcellegevinst antar ca. 7 kW anlegg og 0,90 kr/kWh verdi.</p>
           <p style={{margin:0}}><strong style={{color:C.navyDark}}>Enova-støtte</strong> (satser per juni 2026): 25 % av kostnad opp til makssats per tiltak, maks 100 000 kr per bolig 2025–2028. Kun helårsbolig – ikke fritidsbolig. Isolering/vinduer/dører krever byggesøknad før 1. juli 1997. Du må søke og få godkjenning FØR arbeidet starter. Sjekk alltid gjeldende vilkår på enova.no.</p>
@@ -1600,7 +1672,7 @@ function KunnskapsHub() {
         <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.05rem",color:C.navyDark}}>Kunnskapsbase om energimerking</div>
       </div>
       <div style={{display:"flex",gap:4,background:C.section,borderRadius:12,padding:5,overflowX:"auto",marginBottom:0}}>
-        {[["energimerking","Energimerking"],["enova","Enova 2025"],["lover","Lover & regler"],["nyheter","Nyheter"]].map(([id,lbl])=>(
+        {[["energimerking","Energimerking"],["enova","Enova-støtte"],["lover","Lover & regler"],...(AI_ENABLED ? [["nyheter","Nyheter"]] : [])].map(([id,lbl])=>(
           <button key={id} style={fanestil(fane===id)} onClick={()=>setFane(id)}>{lbl}</button>
         ))}
       </div>
@@ -1639,7 +1711,7 @@ function KunnskapsHub() {
                 {ikon:"📐", tittel:"Hvordan beregnes energimerket?", tekst:"Energimerket beregnes ut fra boligens leverte energi per m² per år (NS 3031), med normert Oslo-klima og standardisert bruk – uansett hvor i landet boligen står. Karaktergrensene avhenger av boligens areal: for en bolig på 120 m² går grensen for B ved ca. 133 kWh/m², for en på 250 m² ved ca. 126 kWh/m²."},
                 {ikon:"💰", tittel:"Hvorfor betyr energimerket noe for boligverdien?", tekst:"Studier viser at boliger med energimerke A eller B kan selges for 3–8 % mer enn tilsvarende boliger med lavere merke. I tillegg gir godt energimerke tilgang til grønne boliglån med 0,2–0,5 % lavere rente."},
                 {ikon:"🤔", tittel:"Vanlige misforståelser", tekst:"Mange tror at nye vinduer alene gir A-merke – det stemmer ikke. Det er den totale varmebalansen som teller. En gammel enebolig med god varmepumpe og etterpolert tak kan slå en ny enebolig med dårlig oppvarming. Oppvarmingssystemet teller mye."},
-                {ikon:"🏛️", tittel:"Estimat vs. offisielt merke", tekst:"BoligEffekts merke er et estimat basert på statistiske data for byggeår og standard. Et offisielt energimerke krever befaring av godkjent energirådgiver og registrering i Enovas database. Det offisielle merket er påkrevet ved salg og utleie."},
+                {ikon:"🏛️", tittel:"Estimat vs. offisielt merke", tekst:"BoligEffekts merke er et estimat basert på statistiske data for byggeår og standard. Det offisielle energimerket (energiattesten) registreres hos Enova. Som boligeier kan du lage den selv på Enovas nettsider, eller få hjelp av en energirådgiver. Attesten er påkrevd ved salg og utleie."},
               ].map(x=>(
                 <div key={x.tittel} style={{display:"flex",gap:12,alignItems:"flex-start",padding:"11px 13px",background:C.section,borderRadius:12}}>
                   <span style={{fontSize:"1.2rem",flexShrink:0}}>{x.ikon}</span>
@@ -1846,6 +1918,10 @@ function KunnskapsHub() {
 // AI CHATBOT
 // ─────────────────────────────────────────────
 function Chatbot() {
+  if (!AI_ENABLED) return null;
+  return <ChatbotInnhold/>;
+}
+function ChatbotInnhold() {
   const [aapen, setAapen]       = useState(false);
   const [historikk, setHistorikk] = useState([
     { rolle:"assistant", innhold:"Hei! Jeg er BoligEffekt-assistenten. Spør meg om energimerking, Enova-støtte eller TEK17 👋" }
@@ -1964,7 +2040,7 @@ const MODAL_INNHOLD = {
   },
   vilkår: {
     tittel: "Vilkår for bruk",
-    tekst: "BoligEffekts energianalyse er et estimeringsverktøy basert på NS-EN ISO 52000 og TEK-historikk. Resultatene er veiledende og ikke et offisielt energimerke. For offisielt energimerke kreves godkjent energirådgiver. BoligEffekt AS er ikke ansvarlig for beslutninger tatt på bakgrunn av estimatene. Kjøp av rapport gir engangstilgang. Ingen refusjon etter at rapporten er generert og sendt.",
+    tekst: "BoligEffekts energianalyse er et estimeringsverktøy basert på NS-EN ISO 52000 og TEK-historikk. Resultatene er veiledende og ikke et offisielt energimerke. Offisiell energiattest lages hos Enova – av boligeieren selv eller med hjelp fra en energirådgiver. BoligEffekt AS er ikke ansvarlig for beslutninger tatt på bakgrunn av estimatene. Kjøp av rapport gir engangstilgang. Ingen refusjon etter at rapporten er generert og sendt.",
   },
   ki: {
     tittel: "Bruk av kunstig intelligens",
@@ -2328,7 +2404,7 @@ export default function App() {
               </h1>
               <p style={{...S.sub,maxWidth:400,margin:"0 auto 20px"}}>Finn energimerke A–G, se hvilke tiltak som lønner seg og hvor mye Enova-støtte du kan få.</p>
               <div style={{display:"flex",justifyContent:"center",alignItems:"center",gap:20,flexWrap:"wrap"}}>
-                {["3 200+ boliger analysert","Enova aug 2025","ISO 52000"].map(x=>(
+                {["Enova-satser fra aug. 2025","NS 3031-metodikk","Helt gratis"].map(x=>(
                   <span key={x} style={{fontSize:"0.72rem",color:C.muted,display:"flex",alignItems:"center",gap:5}}>
                     <span style={{color:C.green,fontWeight:900}}>✓</span>{x}
                   </span>
@@ -2346,7 +2422,7 @@ export default function App() {
                 ))}
               </div>
               <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:700,fontSize:"1.3rem",color:C.navyDark,marginBottom:6}}>Enkel analyse</div>
-              <div style={{...S.sub,marginBottom:22}}>6 spørsmål · 2 minutter · Ingen fagkunnskap nødvendig</div>
+              <div style={{...S.sub,marginBottom:22}}>7 korte spørsmål · 2 minutter · Ingen fagkunnskap nødvendig</div>
               <button className="be-cta-btn" style={{background:`linear-gradient(135deg,${C.navy},${C.navyMid})`,color:C.white,border:"none",borderRadius:12,padding:"14px 36px",fontWeight:700,fontSize:"0.98rem",fontFamily:"inherit",display:"inline-block",boxShadow:"0 4px 20px rgba(27,58,92,0.30)",letterSpacing:"-0.01em",cursor:"pointer"}}>
                 Start gratis analyse →
               </button>
@@ -2391,7 +2467,7 @@ export default function App() {
                     <path d="M53.5 17c0-2 1.5-2 1.5-4s-1.5-2-1.5-4" stroke={C.muted} strokeWidth="1.2" strokeLinecap="round" fill="none" opacity="0.4"/>
                   </svg>
                 </div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>6 spørsmål om boligen</div>
+                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:800,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>7 korte spørsmål om boligen</div>
                 <div style={{fontSize:"0.8rem",color:C.muted,lineHeight:1.65}}>Boligtype, byggeår, areal og oppvarming. Tar under 2 minutter — ingen fagkunnskap nødvendig.</div>
               </div>
 
