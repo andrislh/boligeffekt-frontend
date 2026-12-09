@@ -19,10 +19,11 @@ function analyse(inp) {
 
 describe("energimerke", () => {
   test.each([
-    [{ byggeår: 1940, vinduer_type: "enkelt" }, "G"],
-    [{ byggeår: 1978 }, "E"],
+    // Skalaen fra 2026 har bredere C-F-trinn og strengere A/B enn den gamle.
+    [{ byggeår: 1940, vinduer_type: "enkelt" }, "F"],
+    [{ byggeår: 1978 }, "D"],
     [{ byggeår: 1992 }, "D"],
-    [{ byggeår: 2012, vinduer_type: "trippel" }, "B"],
+    [{ byggeår: 2012, vinduer_type: "trippel" }, "C"], // B/C-grensen er TEK17 med panelovner
     [{ byggeår: 2020, oppvarming: "varmepumpe_lv", vinduer_type: "trippel" }, "A"],
   ])("enebolig %o gir merke %s", (overstyr, merke) => {
     expect(analyse(bolig(overstyr)).r.merke.merke).toBe(merke);
@@ -35,9 +36,30 @@ describe("energimerke", () => {
     expect(nord.strømkostnad).toBeGreaterThan(sør.strømkostnad);
   });
 
-  test("karaktergrensene er arealavhengige", () => {
-    expect(karakterFor(130, 60).merke).toBe("B");
-    expect(karakterFor(130, 250).merke).toBe("C");
+  test("karaktergrensene er arealavhengige (Enovas skala fra 2026)", () => {
+    expect(karakterFor(110, 60).merke).toBe("B");
+    expect(karakterFor(110, 250).merke).toBe("C");
+    // Enova: småhus 160 m² har A/B-grense 85 + 800/160 = 90 og B/C-grense 95 + 1600/160 = 105
+    expect(karakterFor(90, 160).merke).toBe("A");
+    expect(karakterFor(105, 160).merke).toBe("B");
+    expect(karakterFor(106, 160).merke).toBe("C");
+  });
+
+  test("leilighet bruker skalaen for boligblokk", () => {
+    // Boligblokk 65 m²: B/C-grense 95 + 700/65 ≈ 105,8; småhus 65 m²: 95 + 1600/65 ≈ 119,6
+    expect(karakterFor(110, 65, "boligblokk").merke).toBe("C");
+    expect(karakterFor(110, 65, "småhus").merke).toBe("B");
+    expect(analyse(bolig({ boligtype: "leilighet", areal: 65 })).r.kategori).toBe("boligblokk");
+  });
+
+  test("fjernvarme og ved teller 0,45 i karakteren", () => {
+    const el = analyse(bolig()).r;
+    const fjv = analyse(bolig({ oppvarming: "fjernvarme" })).r;
+    const ved = analyse(bolig({ oppvarming: "ved_pellets" })).r;
+    expect(fjv.kwhPerM2).toBeLessThan(el.kwhPerM2);
+    expect(ved.kwhPerM2).toBeLessThan(el.kwhPerM2);
+    // Strømregningen/forbruket påvirkes ikke av vektingen
+    expect(fjv.totalKwh).toBe(el.totalKwh);
   });
 });
 

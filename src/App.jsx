@@ -83,22 +83,24 @@ const ENERGIMERKER = [
   { merke: "G", farge: "#9e1a20", tekst: "#fff", epbd: "Svært dårlig" },
 ];
 
-// Offisiell karakterskala for småhus/leiligheter: grensene avhenger av
-// oppvarmet BRA. Kilde: Enova karakterskala / energimerkeforskriften § 10b.
-function karakterGrenser(BRA) {
+// Enovas karakterskala fra 1. januar 2026 (energimerkeforskriften § 10b).
+// Grensene er vektet levert energi i kWh/m² oppvarmet BRA, med arealkorreksjon:
+// grense = fast verdi + korreksjon / A. Kilde: Enova, «Ny energiskala 1. januar 2026».
+// Småhus: enebolig, rekkehus, tomannsbolig og fritidsbolig. Leilighet: boligblokk.
+const SKALA_2026 = {
+  småhus:     [[85, 800], [95, 1600], [155, 2500], [210, 4100], [265, 5800], [315, 8000]],
+  boligblokk: [[80, 600], [95, 700],  [140, 900],  [185, 1100], [230, 1300], [270, 1500]],
+};
+export function karakterGrenser(BRA, kategori = "småhus") {
   const a = Math.max(BRA || 100, 30);
+  const skala = SKALA_2026[kategori] || SKALA_2026.småhus;
   return [
-    { merke: "A", maks: 95  + 800  / a },
-    { merke: "B", maks: 120 + 1600 / a },
-    { merke: "C", maks: 145 + 2500 / a },
-    { merke: "D", maks: 175 + 4100 / a },
-    { merke: "E", maks: 205 + 5800 / a },
-    { merke: "F", maks: 250 + 8000 / a },
+    ...skala.map(([fast, korr], i) => ({ merke: "ABCDEF"[i], maks: fast + korr / a })),
     { merke: "G", maks: Infinity },
   ];
 }
-export function karakterFor(kwhPerM2, BRA) {
-  const g = karakterGrenser(BRA).find(x => kwhPerM2 <= x.maks);
+export function karakterFor(kwhPerM2, BRA, kategori) {
+  const g = karakterGrenser(BRA, kategori).find(x => kwhPerM2 <= x.maks);
   return ENERGIMERKER.find(e => e.merke === (g ? g.merke : "G")) || ENERGIMERKER[6];
 }
 // Kilde: Enova august 2025 – satser gjelder helårsboliger med byggesøknad FØR 1997 (vinduer/isolering)
@@ -129,6 +131,16 @@ const GRATISVARME = 25;   // utnyttet sol- og internvarme, kWh/m²/år
 
 function kuldebro(byggeår) { return byggeår < 1998 ? 0.10 : byggeår < 2008 ? 0.08 : byggeår < 2018 ? 0.06 : 0.05; }
 
+// Vektingsfaktorer i energimerket fra 2026: strøm og olje/gass teller 1,
+// fjernvarme og biobrensel teller 0,45 (Enova, «Om energimerkeordningen 2026»).
+// [romoppvarming, tappevann]. Ved/pellets varmer ikke tappevann, så det er strøm.
+const VEKT = {
+  fjernvarme:  [0.45, 0.45],
+  ved_pellets: [0.45, 1],
+  biokjel:     [0.45, 0.45],
+};
+const vekt = (kilde, i) => (VEKT[kilde] ? VEKT[kilde][i] : 1);
+
 // Systemfaktor: levert energi per kWh netto varmebehov (dekningsgrad/SPF innbakt)
 const SYSTEMFAKTOR = {
   direkte_el:    { romoppv: 1.00, tappevann: 1.00 },
@@ -148,10 +160,12 @@ export function beregnEnergi(input) {
   const bolig   = BOLIGTYPER.find(b => b.id === boligtype) || BOLIGTYPER[2];
 
   // ── Oppvarmingssystem: systemfaktor = levert energi per kWh netto behov ──
-  let oppvData, weightedCost, fRom, fVann;
+  let oppvData, weightedCost, fRom, fVann, vRom, vVann;
   if (Array.isArray(oppvarming)) {
     fRom   = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.romoppv   ?? 1.0) * k.andel, 0);
     fVann  = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.tappevann ?? 1.0) * k.andel, 0);
+    vRom   = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.romoppv   ?? 1.0) * k.andel * vekt(k.kilde, 0), 0) / (fRom || 1);
+    vVann  = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.tappevann ?? 1.0) * k.andel * vekt(k.kilde, 1), 0) / (fVann || 1);
     const wCOP    = oppvarming.reduce((sum, k) => sum + (OPPVARMING_DATA[k.kilde]?.COP    || 1.0) * k.andel, 0);
     const wPrimær = oppvarming.reduce((sum, k) => sum + (OPPVARMING_DATA[k.kilde]?.primær || 2.0) * k.andel, 0);
     oppvData     = { label: oppvarming.map(k => OPPVARMING_DATA[k.kilde]?.label || k.kilde).join(" + "), COP: wCOP, primær: wPrimær, ikon: OPPVARMING_DATA[oppvarming[0].kilde]?.ikon || "🏠" };
@@ -159,6 +173,7 @@ export function beregnEnergi(input) {
   } else {
     const sf     = SYSTEMFAKTOR[oppvarming] || SYSTEMFAKTOR.direkte_el;
     fRom = sf.romoppv; fVann = sf.tappevann;
+    vRom = vekt(oppvarming, 0); vVann = vekt(oppvarming, 1);
     oppvData     = OPPVARMING_DATA[oppvarming] || OPPVARMING_DATA.direkte_el;
     weightedCost = ENERGIKOST[oppvarming] || 1.40; // Kilde: SSB – kr/kWh inkl. nettleie og avgifter
   }
@@ -195,25 +210,26 @@ export function beregnEnergi(input) {
   };
   const vifter = balansert ? 6 : 0;
 
-  // KARAKTER: normert Oslo-klima – slik det offisielle energimerket beregnes.
-  // Klimasonen skal IKKE påvirke karakteren, kun kostnadsestimatet.
-  const oppvLevert  = nettoOppv(HDD_NORM) * fRom;
-  const fastLevert  = TAPPEVANN * fVann + FAST_EL + vifter;
+  // KARAKTER: vektet levert energi med normert klima (Oslo), slik at boliger i hele
+  // landet kan sammenlignes. Klimasonen påvirker bare forbruk og kostnad.
+  const oppvLevert  = nettoOppv(HDD_NORM) * fRom * vRom;
+  const fastLevert  = TAPPEVANN * fVann * vVann + FAST_EL + vifter;
   const Q_levert    = Math.round(oppvLevert + fastLevert);
+  const kategori    = bolig.id === "leilighet" ? "boligblokk" : "småhus";
 
-  // FORBRUK/KOSTNAD: lokalt klima
+  // FORBRUK/KOSTNAD: lokalt klima og faktisk (uvektet) levert energi
   const oppvLevertLokal = nettoOppv(klima.HDD) * fRom;
-  const totalKwh        = Math.round((oppvLevertLokal + fastLevert) * areal);
+  const totalKwh        = Math.round((oppvLevertLokal + TAPPEVANN * fVann + FAST_EL + vifter) * areal);
   const oppvarmingKwh   = Math.round(oppvLevertLokal * areal);
 
   const Q_primær = Math.round(Q_levert * oppvData.primær);
-  const merkeObj = karakterFor(Q_levert, areal);
+  const merkeObj = karakterFor(Q_levert, areal, kategori);
   // Potensial: alle anbefalte tiltak ≈ 55 % reduksjon av oppvarmingsdelen
-  const merkePot = karakterFor(Math.round(oppvLevert * 0.45 + fastLevert), areal);
+  const merkePot = karakterFor(Math.round(oppvLevert * 0.45 + fastLevert), areal, kategori);
 
   return { kwhPerM2: Q_levert, primærPerM2: Q_primær, totalKwh, oppvarmingKwh, areal,
            oppvLevertPerM2: Math.round(oppvLevert), fastLevertPerM2: Math.round(fastLevert),
-           merke: merkeObj, merkePotensial: merkePot, bygData, klima, bolig, oppvData,
+           merke: merkeObj, merkePotensial: merkePot, kategori, bygData, klima, bolig, oppvData,
            u_vegg, u_tak, u_vindu, lufttetthet, weightedCost, fRom,
            strømkostnad: Math.round(totalKwh * weightedCost) };
 }
@@ -334,7 +350,7 @@ export function planSteg(resultat, valgTiltak) {
   return valgTiltak.map(t => {
     rest *= 1 - (t.kWh_pct || 0);
     const kwhEtter = Math.round(fastDel + oppvDel * rest);
-    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal) };
+    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal, resultat.kategori) };
   });
 }
 
@@ -686,7 +702,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
   const fastDel     = resultat.fastLevertPerM2 ?? 59;
   const oppvDel     = resultat.oppvLevertPerM2 ?? Math.max(resultat.kwhPerM2 - fastDel, 10);
   const nyKwhPerM2  = Math.round(fastDel + oppvDel * (1 - kwhPctTotal));
-  const nyMerke     = karakterFor(nyKwhPerM2, resultat.areal);
+  const nyMerke     = karakterFor(nyKwhPerM2, resultat.areal, resultat.kategori);
 
   // Et hus trenger bare én varmepumpe. Velger du en ny, fjernes den forrige,
   // ellers ville besparelsen bli talt to ganger.
@@ -1238,7 +1254,7 @@ function Forbehold({ resultat }) {
       {åpen && (
         <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.65,marginTop:10}}>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Dette er et estimat, ikke et offisielt energimerke.</strong> Offisiell energiattest registreres hos Enova – du kan lage den selv eller få hjelp av en energirådgiver. Karakter A krever i tillegg gjennomført tetthetskontroll.</p>
-          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> regnes med samme klima for hele landet og karaktergrenser som avhenger av arealet. Vi bruker foreløpig skalaen fra før 2026, så det offisielle merket kan bli et annet. Klimasonen du valgte påvirker bare kostnadsestimatet. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
+          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> regnes med samme klima for hele landet og karaktergrenser som avhenger av arealet. Vi bruker Enovas skala fra 2026, der fjernvarme og ved teller mindre enn strøm. Klimasonen du valgte påvirker bare kostnadsestimatet. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Økonomien</strong> bruker strømpris {(resultat?.weightedCost ?? 1.4).toFixed(2).replace(".",",")} kr/kWh (SSB-nivå inkl. nettleie og avgifter), typiske håndverkerpriser og antar at tiltakene utføres fagmessig. Besparelser ved kombinasjon av tiltak er beregnet multiplikativt (tiltak overlapper – to tiltak på 20 % gir 36 %, ikke 40 %). Solcellegevinst antar ca. 7 kW anlegg og 0,90 kr/kWh verdi.</p>
           <p style={{margin:0}}><strong style={{color:C.navyDark}}>Enova-støtte</strong> (satser per juni 2026): 25 % av kostnad opp til makssats per tiltak, maks 100 000 kr per bolig 2025–2028. Kun helårsbolig – ikke fritidsbolig. Isolering/vinduer/dører krever byggesøknad før 1. juli 1997. Du må søke og få godkjenning FØR arbeidet starter. Sjekk alltid gjeldende vilkår på enova.no.</p>
         </div>
@@ -1787,18 +1803,12 @@ function KunnskapsHub() {
           <div>
             <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.1rem",color:C.navyDark,marginBottom:12}}>Energimerking A–G forklart</div>
 
-            {/* Visuell skala. Grensene er AREALAVHENGIGE – her vist for en bolig på 120 m².
-                Kilde: Enovas karakterskala for småhus/leiligheter */}
+            {/* Visuell skala for et småhus på 120 m², regnet ut fra Enovas skala fra 2026 (karakterGrenser). */}
             <div style={{marginBottom:18}}>
-              {[
-                {m:"A",farge:"#00a651",maks:"≤ 102",tekst:"Svært energieffektiv – krever tetthetskontroll"},
-                {m:"B",farge:"#57b946",maks:"≤ 133",tekst:"TEK17-nivå – god standard"},
-                {m:"C",farge:"#b5d334",maks:"≤ 166",tekst:"Over middels – moderne bygg"},
-                {m:"D",farge:"#ffd200",maks:"≤ 209",tekst:"Middels – typisk 1990-tallsbolig"},
-                {m:"E",farge:"#f7941d",maks:"≤ 253",tekst:"Under middels – eldre bolig"},
-                {m:"F",farge:"#ed1c24",maks:"≤ 317",tekst:"Dårlig – bør oppgraderes"},
-                {m:"G",farge:"#9e1a20",maks:"> 317",tekst:"Svært dårlig – høy prioritet"},
-              ].map(r => (
+              {(() => {
+                const g = karakterGrenser(120).map(x => Math.round(x.maks));
+                return ENERGIMERKER.map((e, i) => ({ m: e.merke, farge: e.farge, maks: i < 6 ? `≤ ${g[i]}` : `> ${g[5]}` }));
+              })().map(r => (
                 <div key={r.m} style={{display:"flex",alignItems:"center",gap:10,marginBottom:6}}>
                   <div style={{width:28,height:28,borderRadius:7,background:r.farge,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontWeight:500,fontSize:"0.9rem",flexShrink:0}}>{r.m}</div>
                   <div style={{flex:1,height:10,background:r.farge,borderRadius:100,opacity:0.25,position:"relative"}}>
@@ -1807,7 +1817,7 @@ function KunnskapsHub() {
                   <div style={{fontSize:"0.72rem",color:C.navyDark,fontWeight:500,flexShrink:0,width:60,textAlign:"right"}}>{r.maks} kWh</div>
                 </div>
               ))}
-              <div style={{fontSize:"0.7rem",color:C.muted,marginTop:6}}>Tall i kWh/m² per år for en bolig på 120 m². Grensene er romsligere for små boliger og strengere for store. Dette er skalaen fra før 2026, som BoligEffekt foreløpig bruker.</div>
+              <div style={{fontSize:"0.7rem",color:C.muted,marginTop:6}}>Tall i kWh/m² per år for en enebolig på 120 m². Grensene er romsligere for små boliger og strengere for store. B tilsvarer kravene i TEK17, og A er 15 % bedre. Skalaen gjelder fra 1. januar 2026.</div>
             </div>
 
             <div style={{display:"grid",gap:10}}>
@@ -1815,7 +1825,7 @@ function KunnskapsHub() {
                 {tittel:"Hvordan regnes energimerket ut?", tekst:"Merket viser hvor mye energi boligen bruker per kvadratmeter i et vanlig år, regnet med standard bruk slik at boliger kan sammenlignes. Fra 1. januar 2026 gjelder en ny ordning. Strøm teller fullt, mens fjernvarme og biobrensel som ved og pellets teller mindre. Klimaet der boligen står er tatt med, men justert slik at boliger i hele landet kan sammenlignes. Grensen for hver bokstav avhenger av hvor stor boligen er."},
                 {tittel:"Betyr energimerket noe for boligprisen?", tekst:"Det er usikkert. En norsk studie fra 2017 (Olaussen, Oust og Solstad) fant ikke at energimerket i seg selv ga høyere salgspris. Det som er sikkert, er at et bedre merke betyr lavere strømregning. Flere banker, blant annet DNB og Nordea, har også grønne boliglån med bedre vilkår for boliger med merke A eller B."},
                 {tittel:"Vanlige misforståelser", tekst:"Nye vinduer alene gir sjelden A. Merket handler om hele boligen: hvor tett og godt isolert den er, og hvordan den varmes opp. Oppvarmingen betyr mye. En eldre enebolig med varmepumpe og etterisolert loft kan få bedre merke enn en nyere bolig som bare har panelovner."},
-                {tittel:"Estimat eller offisielt merke?", tekst:"BoligEffekt gir et estimat ut fra byggeår, areal og oppvarming. Vi bruker foreløpig karakterskalaen fra før 2026, så det offisielle merket kan bli et annet, særlig hvis du har fjernvarme, ved eller pellets. Det offisielle merket (energiattesten) lager du på Enovas nettsider, selv eller med hjelp fra en energirådgiver. Du må ha energiattest når du selger eller leier ut boligen."},
+                {tittel:"Estimat eller offisielt merke?", tekst:"BoligEffekt gir et estimat ut fra byggeår, areal og oppvarming. Vi bruker Enovas karakterskala fra 2026, men det offisielle merket regnes ut fra flere detaljer om boligen og kan derfor bli et annet. Det offisielle merket (energiattesten) lager du på Enovas nettsider, selv eller med hjelp fra en energirådgiver. Du må ha energiattest når du selger eller leier ut boligen."},
               ].map(x=>(
                 <div key={x.tittel} style={{padding:"12px 14px",background:C.section,borderRadius:12}}>
                   <div>
