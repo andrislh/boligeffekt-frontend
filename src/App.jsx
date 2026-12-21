@@ -27,7 +27,8 @@ const KLIMASONER = [
   { id: "2", label: "Sørlandet / Østlandet lavland",     HDD: 3500, korreksjon: 0.92 },
   { id: "3", label: "Oslo / Innlandet",                  HDD: 4000, korreksjon: 1.00 },
   { id: "4", label: "Trøndelag / Vestlandet nord",       HDD: 4500, korreksjon: 1.10 },
-  { id: "5", label: "Nord-Norge / Fjellområder",         HDD: 5500, korreksjon: 1.30 },
+  { id: "5", label: "Nord-Norge",                        HDD: 5500, korreksjon: 1.30 },
+  { id: "6", label: "Fjellområder i Sør-Norge",          HDD: 5500, korreksjon: 1.30 },
 ];
 // faktor = andel av klimaskjermen som er eksponert (leiligheter/rekkehus deler
 // vegger/tak/gulv med naboer) – brukes på transmisjonstapet
@@ -49,18 +50,32 @@ const OPPVARMING_DATA = {
   gulvvarme_el:  { label: "Elektrisk gulvvarme",       COP: 1.0,  primær: 2.0,  ikon: "🔆" },
   biokjel:       { label: "Biokjel / pelletsovn",      COP: 0.85, primær: 0.5,  ikon: "🌿" },
 };
-// Kilde: SSB Q3 2025 – kr/kWh levert energi (inkl. nettleie, avgifter, mva)
-// For varmepumper: effektiv kostnad = strømpris / SPF × dekningsgrad + strømpris × (1-dekningsgrad)
-const ENERGIKOST = {
-  direkte_el:    1.40, // 1,40 kr/kWh strøm
-  varmepumpe_ll: 0.98, // 1,40/2,5×0,6 + 1,40×0,4 = 0,336 + 0,56 = 0,896 → avrundet 0,98 inkl. udekkede andeler
-  varmepumpe_lv: 0.85, // 1,40/2,8×0,7 + 1,40×0,3 = 0,35 + 0,42 = 0,77 → avrundet 0,85
-  fjernvarme:    1.10, // 1,10 kr/kWh fjernvarme
-  ved_pellets:   0.85, // 0,85 kr/kWh biofyring/pellets
-  olje_gass:     1.20, // 11 kr/liter ÷ 10 kWh/liter × 1/0,85 virkningsgrad ≈ 1,29 → rundet 1,20 kr/kWh
-  gulvvarme_el:  1.40, // 1,40 kr/kWh strøm
-  biokjel:       0.85, // 0,85 kr/kWh biofyring/pellets
-};
+// Strømpris per kWh som faktisk endrer seg med forbruket: kraft + energiledd i nettleien,
+// inkl. elavgift og mva. Fastleddet i nettleien er IKKE med, for det sparer man ikke på.
+//
+// KRAFT_SNITT: spotpris uten mva, snitt av månedene jan. 2025–nov. 2026, etter strømstøtte
+// (staten dekker 90 % over 79 øre i 2027). Kilde: ENTSO-E via sparehjelp.no/strompris-indeks,
+// hentet 21.12.2026. Sone → prisområde: 1 = NO2/NO5, 2 = NO1/NO2, 3 = NO1, 4 = NO3, 5 = NO4,
+// 6 = NO1/NO3/NO5.
+const KRAFT_SNITT = { 1: 0.73, 2: 0.77, 3: 0.75, 4: 0.51, 5: 0.23, 6: 0.64 };
+// Norgespris 2027 uten mva (40 øre i 2026). Gjelder inntil 5 000 kWh i måneden (hytte 1 000).
+const NORGESPRIS = 0.45;
+// Energiledd inkl. elavgift og mva, typisk nivå des. 2026 (Elvia 35, BKK 35, Lnett 37, Tensio 33–39,
+// Glitre 40, Arva 27 øre). Kilde: pristavla.no/strom/nettleie. Nord-Norge har ikke mva på strøm.
+const NETTLEIE = { sør: 0.36, nord: 0.27 };
+export function strømprisFor(klimasone, norgespris = false) {
+  const nord = String(klimasone) === "5";
+  const kraft = norgespris ? NORGESPRIS : (KRAFT_SNITT[klimasone] ?? KRAFT_SNITT[3]);
+  return Math.round((kraft * (nord ? 1 : 1.25) + (nord ? NETTLEIE.nord : NETTLEIE.sør)) * 100) / 100;
+}
+// Andre energikilder, kr per kWh levert energi. Anslag, ikke kontrollert mot ny kilde i des. 2026.
+const ENERGIKOST = { fjernvarme: 1.10, ved_pellets: 0.85, olje_gass: 1.20, biokjel: 0.85 };
+// Varmepumper og panelovner bruker strøm. Fjernvarme kan ikke koste mer enn elektrisk oppvarming (energiloven § 5-5).
+function energipris(kilde, strømpris) {
+  const pris = ENERGIKOST[kilde];
+  if (!pris) return strømpris;
+  return kilde === "fjernvarme" ? Math.min(pris, strømpris) : pris;
+}
 const OPPVARMING_VALG = [
   { label: "Panelovner / direktevarme", verdi: "direkte_el",    ikon: "🔌" },
   { label: "Luft/luft-varmepumpe",     verdi: "varmepumpe_ll", ikon: "🌡️" },
@@ -106,19 +121,56 @@ export function karakterFor(kwhPerM2, BRA, kategori) {
 // Kilde: Enova august 2025 – satser gjelder helårsboliger med byggesøknad FØR 1997 (vinduer/isolering)
 // Maks totalt 100 000 kr per bolig i perioden 2025–2028. Søk FØR oppstart.
 // MERK: Luft/luft-varmepumpe har INGEN Enova-støtte fra august 2025.
+// Kostnad og besparelse ligger ikke her: se tiltakKostnad() og resultat.sparing.
 const TILTAK = [
-  { id: "isolering_loft",   navn: "Etterisolering loft/tak",             ikon: "🏠", støtte_min: 5000,  støtte_max: 22500, kostnad_min: 30000,  kostnad_max: 100000, kWh_pct: 0.18, krever_ikke: [],                              passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til energitiltak i bolig",  beskrivelse: "25 % av kostnad, maks 150 kr/kvm opp til 150 kvm. Varme stiger – loft er ofte det mest kostnadseffektive tiltaket. Kun boliger med byggesøknad før 1. juli 1997.", prioritet_terskel: 25, kategori: "enova_kvalifisert" },
-  { id: "varmepumpe_lv",    navn: "Luft/vann-varmepumpe",                ikon: "💧", støtte_min: 5000,  støtte_max: 20000, kostnad_min: 60000,  kostnad_max: 120000, kWh_pct: 0.45, krever_ikke: ["varmepumpe_ll","varmepumpe_lv"], passer_for: ["enebolig","rekkehus"],          enova_program: "Tilskudd til luft-til-vann varmepumpe", beskrivelse: "SPF 2,8 – dekker 70 % av varmebehovet. 25 % av kostnad, maks 20 000 kr. Krever vannbåren distribusjon.", prioritet_terskel: 18, kategori: "enova_kvalifisert" },
-  { id: "ventilasjon",      navn: "Balansert ventilasjon m/gjenvinning", ikon: "💨", støtte_min: 5000,  støtte_max: 15000, kostnad_min: 60000,  kostnad_max: 100000, kWh_pct: 0.20, krever_ikke: [],                              passer_for: ["alle"],                        enova_program: "Tilskudd til energitiltak i bolig",  beskrivelse: "25 % av kostnad, maks 15 000 kr. Gjenvinning av varme fra avtrekksluft + bedre luftkvalitet.", prioritet_terskel: 20, kategori: "enova_kvalifisert" },
-  { id: "vinduer",          navn: "Vindusutskifting (3-lags)",           ikon: "🪟", støtte_min: 2000,  støtte_max: 20000, kostnad_min: 60000,  kostnad_max: 100000, kWh_pct: 0.15, krever_ikke: [],                              passer_for: ["alle"],                        enova_program: "Tilskudd til energitiltak i bolig",  beskrivelse: "25 % av kostnad, maks 400 kr/kvm opp til 50 kvm (maks 20 000 kr). U-verdi ned til 0,7 W/m²K. Kun boliger med byggesøknad før 1. juli 1997.", prioritet_terskel: 22, kategori: "enova_kvalifisert" },
-  { id: "ytterdører",       navn: "Utskifting ytterdører",               ikon: "🚪", støtte_min: 2000,  støtte_max: 8000,  kostnad_min: 15000,  kostnad_max: 35000,  kWh_pct: 0.03, krever_ikke: [],                              passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til energitiltak i bolig",  beskrivelse: "Energieffektive ytterdører med U-verdi ≤ 1,2 W/m²K. 25 % av kostnad, maks 400 kr/kvm. Kun boliger med byggesøknad før 1. juli 1997. Lav effekt isolert, men reduserer luftlekkasjer og hever totalkomforten.", prioritet_terskel: 28, kategori: "enova_kvalifisert" },
-  { id: "isolering_vegger", navn: "Etterisolering yttervegger",          ikon: "🧱", støtte_min: 5000,  støtte_max: 37500, kostnad_min: 80000,  kostnad_max: 150000, kWh_pct: 0.22, krever_ikke: [],                              passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til energitiltak i bolig",  beskrivelse: "25 % av kostnad, maks 150 kr/kvm opp til 250 kvm (maks 37 500 kr). Best ved fasaderehab. Kun boliger med byggesøknad før 1. juli 1997.", prioritet_terskel: 30, kategori: "enova_kvalifisert" },
-  { id: "solceller",        navn: "Solcelleanlegg",                      ikon: "☀️", støtte_min: 10000, støtte_max: 37500, kostnad_min: 70000,  kostnad_max: 100000, kWh_pct: 0.0, krever_ikke: [],                              passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til solcelleanlegg – 2 500 kr/kW, maks 15 kW", beskrivelse: "2 500 kr/kW installert effekt, maks 15 kW (maks 37 500 kr). Typisk produksjon 850 kWh/kWp/år. NB: solceller reduserer strømregningen, men påvirker i liten grad energimerket.", prioritet_terskel: 25, min_areal: 100, kategori: "enova_kvalifisert" },
-  { id: "bergvarme",        navn: "Bergvarme (væske-til-vann)",          ikon: "⛏️", støtte_min: 10000, støtte_max: 40000, kostnad_min: 100000, kostnad_max: 200000, kWh_pct: 0.60, krever_ikke: ["varmepumpe_ll","varmepumpe_lv"], passer_for: ["enebolig","rekkehus"],          enova_program: "Tilskudd til væske-til-vann varmepumpe", beskrivelse: "SPF 3,5 – dekker 95 % av varmebehovet. 25 % av kostnad, maks 40 000 kr. Best langsiktig investering.", prioritet_terskel: 30, kategori: "enova_kvalifisert" },
-  { id: "varmepumpe_ll",    navn: "Luft/luft-varmepumpe",                ikon: "🌡️", støtte_min: 0,     støtte_max: 0,     kostnad_min: 15000,  kostnad_max: 25000,  kWh_pct: 0.36, krever_ikke: ["varmepumpe_ll","varmepumpe_lv"], passer_for: ["alle"],                        enova_program: "Ingen Enova-støtte",               beskrivelse: "SPF 2,5, dekker 60 % av varmebehovet. Ingen Enova-støtte fra august 2025. Rask tilbakebetaling pga lav kostnad.", prioritet_terskel: 8, kategori: "egenfinansiert", enova_status_tekst: "Ikke Enova-støttet etter august 2025" },
-  { id: "smart_styring",    navn: "Smart styring og soneregulering",     ikon: "📱", støtte_min: 0,     støtte_max: 0,     kostnad_min: 3000,   kostnad_max: 15000,  kWh_pct: 0.10, krever_ikke: [],                              passer_for: ["alle"],                        enova_program: "Ingen Enova-støtte",                                   beskrivelse: "Programmerbare termostater, soneregulering og natt-/dagsenking. Reduserer oppvarmingsbehovet uten å redusere komfort. Lav investering med rask tilbakebetaling.", prioritet_terskel: 10, kategori: "egenfinansiert", enova_status_tekst: "Ingen Enova-støtte" },
-  { id: "tetting",          navn: "Tettelister og fuging",               ikon: "🔧", støtte_min: 0,     støtte_max: 0,     kostnad_min: 2000,   kostnad_max: 8000,   kWh_pct: 0.07, krever_ikke: [],                              passer_for: ["alle"],                        enova_program: "Ingen Enova-støtte (grunntiltak)",                      beskrivelse: "Tette rundt vinduer, dører og gjennomføringer med tettelister, bunnsverd og fugemasse. Billigste tiltak med raskest tilbakebetaling. Anbefales alltid som første steg.", prioritet_terskel: 7, kategori: "egenfinansiert", enova_status_tekst: "Grunntiltak uten Enova-støtte" },
+  { id: "isolering_loft",   navn: "Etterisolering loft/tak",             ikon: "🏠", støtte_max: 22500, krever_ikke: [], passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til energitiltak i bolig", beskrivelse: "20 cm ny isolasjon blåst inn på kaldt loft. Skråtak innenfra koster mer. Enova gir 25 % av kostnaden, maks 150 kr/kvm. Kun boliger med byggesøknad før 1. juli 1997.", prioritet_terskel: 25, kategori: "enova_kvalifisert" },
+  { id: "varmepumpe_lv",    navn: "Luft/vann-varmepumpe",                ikon: "💧", støtte_max: 20000, krever_ikke: ["varmepumpe_ll","varmepumpe_lv"], passer_for: ["enebolig","rekkehus"], enova_program: "Tilskudd til luft-til-vann varmepumpe", beskrivelse: "Dekker ca. 70 % av varmebehovet (SPF 2,8). Krever vannbåren varme. Enova gir 25 % av kostnaden, maks 20 000 kr.", prioritet_terskel: 18, kategori: "enova_kvalifisert" },
+  { id: "ventilasjon",      navn: "Balansert ventilasjon m/gjenvinning", ikon: "💨", støtte_max: 15000, krever_ikke: [], passer_for: ["alle"], enova_program: "Tilskudd til energitiltak i bolig", beskrivelse: "Gjenvinner varme fra luften ut og gir bedre luftkvalitet. Enova gir 25 % av kostnaden, maks 15 000 kr. Krever byggesøknad før 1. juli 2010.", prioritet_terskel: 20, kategori: "enova_kvalifisert" },
+  { id: "vinduer",          navn: "Vindusutskifting (3-lags)",           ikon: "🪟", støtte_max: 20000, krever_ikke: [], passer_for: ["alle"], enova_program: "Tilskudd til energitiltak i bolig", beskrivelse: "Nye 3-lags vinduer i hele boligen, ferdig montert. Enova gir 25 % av kostnaden, maks 400 kr/kvm opp til 50 kvm. Kun boliger med byggesøknad før 1. juli 1997.", prioritet_terskel: 22, kategori: "enova_kvalifisert" },
+  { id: "ytterdører",       navn: "Utskifting ytterdører",               ikon: "🚪", støtte_max: 1600,  krever_ikke: [], passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til energitiltak i bolig", beskrivelse: "To nye ytterdører. Sparer lite alene, men gir mindre trekk. Enova gir 25 % av kostnaden, maks 400 kr/kvm. Kun boliger med byggesøknad før 1. juli 1997.", prioritet_terskel: 28, kategori: "enova_kvalifisert" },
+  { id: "isolering_vegger", navn: "Etterisolering yttervegger",          ikon: "🧱", støtte_max: 37500, krever_ikke: [], passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til energitiltak i bolig", beskrivelse: "10 cm ekstra isolasjon utvendig, med ny kledning. Lønner seg best når kledningen skal byttes uansett. Enova gir 25 % av kostnaden, maks 150 kr/kvm opp til 250 kvm. Kun boliger med byggesøknad før 1. juli 1997.", prioritet_terskel: 30, kategori: "enova_kvalifisert" },
+  { id: "solceller",        navn: "Solcelleanlegg",                      ikon: "☀️", støtte_max: 17500, krever_ikke: [], passer_for: ["enebolig","rekkehus","hytte"], enova_program: "Tilskudd til solcelleanlegg – 2 500 kr/kW, maks 15 kW", beskrivelse: "Anlegg på 7 kW som gir ca. 6 000 kWh i året. Enova gir 2 500 kr/kW. Solceller senker strømregningen, men påvirker i liten grad energimerket.", prioritet_terskel: 25, min_areal: 100, kategori: "enova_kvalifisert" },
+  { id: "bergvarme",        navn: "Bergvarme (væske-til-vann)",          ikon: "⛏️", støtte_max: 40000, krever_ikke: ["varmepumpe_ll","varmepumpe_lv"], passer_for: ["enebolig","rekkehus"], enova_program: "Tilskudd til væske-til-vann varmepumpe", beskrivelse: "Dekker ca. 95 % av varmebehovet (SPF 3,5). Krever energibrønn og vannbåren varme. Enova gir 25 % av kostnaden, maks 40 000 kr.", prioritet_terskel: 30, kategori: "enova_kvalifisert" },
+  { id: "varmepumpe_ll",    navn: "Luft/luft-varmepumpe",                ikon: "🌡️", støtte_max: 0, krever_ikke: ["varmepumpe_ll","varmepumpe_lv"], passer_for: ["alle"], enova_program: "Ingen Enova-støtte", beskrivelse: "Dekker ca. 60 % av varmebehovet (SPF 2,5). Lav kostnad gir rask tilbakebetaling. Ingen Enova-støtte fra august 2025.", prioritet_terskel: 8, kategori: "egenfinansiert", enova_status_tekst: "Ikke Enova-støttet etter august 2025" },
+  { id: "smart_styring",    navn: "Smart styring og soneregulering",     ikon: "📱", støtte_max: 0, kWh_pct: 0.10, krever_ikke: [], passer_for: ["alle"], enova_program: "Ingen Enova-støtte", beskrivelse: "Programmerbare termostater, soneregulering og natt-/dagsenking. Reduserer oppvarmingsbehovet uten å redusere komfort. Lav investering med rask tilbakebetaling.", prioritet_terskel: 10, kategori: "egenfinansiert", enova_status_tekst: "Ingen Enova-støtte" },
+  { id: "tetting",          navn: "Tettelister og fuging",               ikon: "🔧", støtte_max: 0, krever_ikke: [], passer_for: ["alle"], enova_program: "Ingen Enova-støtte (grunntiltak)", beskrivelse: "Tette rundt vinduer, dører og gjennomføringer med tettelister, bunnsverd og fugemasse. Billig, og et godt første steg.", prioritet_terskel: 7, kategori: "egenfinansiert", enova_status_tekst: "Grunntiltak uten Enova-støtte" },
 ];
+
+// Kostnad [min, maks] i kr inkl. mva og montering, skalert med boligen. Markedsanslag fra
+// åpne prisguider hentet 21.12.2026, ikke tilbud:
+//  loft/vegg: oppussingsguiden.no, oppussingstjenester.no · vinduer: varmeguiden.com (10–15 000 per vindu)
+//  ventilasjon: varmeguiden.com, ventilasjonsplassen.no · solceller: otovo.no (15–20 000 per kW)
+//  luft/vann: oppussingstjenester.no, kraftlinje.org · bergvarme: rørleggertilbud.no, boligsmart.no
+//  luft/luft: bytt.no, boligsmart.no · dører, styring og tetting: egne anslag uten kilde
+export function tiltakKostnad(id, { areal, A_tak, A_vegg, A_vindu }) {
+  const [min, maks] = {
+    isolering_loft:   [Math.max(20000, 250 * A_tak), Math.max(35000, 600 * A_tak)],
+    isolering_vegger: [2000 * A_vegg, 4000 * A_vegg],
+    vinduer:          [6000 * A_vindu, 9000 * A_vindu],
+    ytterdører:       [15000, 35000],
+    ventilasjon:      [40000 + 200 * areal, 50000 + 400 * areal],
+    varmepumpe_ll:    [20000, 35000],
+    varmepumpe_lv:    [120000, 220000],
+    bergvarme:        [180000 + 400 * areal, 200000 + 1400 * areal],
+    solceller:        [105000, 140000],
+    smart_styring:    [3000, 15000],
+    tetting:          [2000, 8000],
+  }[id];
+  const rund = n => Math.round(n / 1000) * 1000;
+  return [rund(min), rund(maks)];
+}
+// Varmepumper som trenger vannbåren varme. Mangler boligen det, koster rør og radiatorer/gulvvarme
+// ca. 800–950 kr/m² i tillegg (Enova, gjengitt av kraftlinje.org). Enova støtter ikke denne delen
+// etter 26. august 2025.
+const KREVER_VANNBÅREN = ["varmepumpe_lv", "bergvarme"];
+const VANNBÅREN_PER_M2 = [800, 950];
+// Enovas makssats per m² og største areal det gis støtte for
+const ENOVA_PER_M2 = {
+  isolering_loft:   g => 150 * Math.min(g.A_tak, 150),
+  isolering_vegger: g => 150 * Math.min(g.A_vegg, 250),
+  vinduer:          g => 400 * Math.min(g.A_vindu, 50),
+};
+const SOL_KWH = 7 * 850; // 7 kW anlegg, 850 kWh per kW i året
 
 // ─────────────────────────────────────────────
 // BEREGNING
@@ -154,29 +206,36 @@ const SYSTEMFAKTOR = {
 };
 
 export function beregnEnergi(input) {
-  const { areal, byggeår, oppvarming, boligtype, klimasone, isolering_nivå, vinduer_type, antall_etasjer } = input;
+  const { areal, byggeår, oppvarming, boligtype, klimasone, isolering_nivå, vinduer_type, antall_etasjer, norgespris } = input;
   const bygData = BYGGEÅR_DATA.find(b => byggeår >= b.fra && byggeår <= b.til) || BYGGEÅR_DATA[0];
   const klima   = KLIMASONER.find(k => k.id === klimasone) || KLIMASONER[2];
   const bolig   = BOLIGTYPER.find(b => b.id === boligtype) || BOLIGTYPER[2];
 
   // ── Oppvarmingssystem: systemfaktor = levert energi per kWh netto behov ──
-  let oppvData, weightedCost, fRom, fVann, vRom, vVann;
-  if (Array.isArray(oppvarming)) {
-    fRom   = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.romoppv   ?? 1.0) * k.andel, 0);
-    fVann  = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.tappevann ?? 1.0) * k.andel, 0);
-    vRom   = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.romoppv   ?? 1.0) * k.andel * vekt(k.kilde, 0), 0) / (fRom || 1);
-    vVann  = oppvarming.reduce((sum, k) => sum + (SYSTEMFAKTOR[k.kilde]?.tappevann ?? 1.0) * k.andel * vekt(k.kilde, 1), 0) / (fVann || 1);
-    const wCOP    = oppvarming.reduce((sum, k) => sum + (OPPVARMING_DATA[k.kilde]?.COP    || 1.0) * k.andel, 0);
-    const wPrimær = oppvarming.reduce((sum, k) => sum + (OPPVARMING_DATA[k.kilde]?.primær || 2.0) * k.andel, 0);
-    oppvData     = { label: oppvarming.map(k => OPPVARMING_DATA[k.kilde]?.label || k.kilde).join(" + "), COP: wCOP, primær: wPrimær, ikon: OPPVARMING_DATA[oppvarming[0].kilde]?.ikon || "🏠" };
-    weightedCost = oppvarming.reduce((sum, k) => sum + (ENERGIKOST[k.kilde] || 1.40) * k.andel, 0);
-  } else {
-    const sf     = SYSTEMFAKTOR[oppvarming] || SYSTEMFAKTOR.direkte_el;
-    fRom = sf.romoppv; fVann = sf.tappevann;
-    vRom = vekt(oppvarming, 0); vVann = vekt(oppvarming, 1);
-    oppvData     = OPPVARMING_DATA[oppvarming] || OPPVARMING_DATA.direkte_el;
-    weightedCost = ENERGIKOST[oppvarming] || 1.40; // Kilde: SSB – kr/kWh inkl. nettleie og avgifter
-  }
+  // f = faktisk levert energi, g = vektet levert energi slik energimerket regner
+  const kilder = Array.isArray(oppvarming) ? oppvarming : [{ kilde: oppvarming, andel: 1 }];
+  const snitt  = fn => kilder.reduce((sum, k) => sum + fn(k.kilde) * k.andel, 0);
+  const faktor = (kilde, del) => SYSTEMFAKTOR[kilde]?.[del] ?? 1.0;
+  const fRom   = snitt(k => faktor(k, "romoppv"));
+  const fVann  = snitt(k => faktor(k, "tappevann"));
+  const gVann  = snitt(k => faktor(k, "tappevann") * vekt(k, 1));
+  // I energimerket regnes vedovn å dekke bare 10 % av romoppvarmingen (energimerkeforskriften § 10a).
+  // Forskriften sier ikke hva som dekker resten. Vi regner den som direkte strøm.
+  const vedAndel = kilder.filter(k => k.kilde === "ved_pellets").reduce((sum, k) => sum + k.andel, 0);
+  const vedOver  = Math.max(0, vedAndel - 0.10);
+  const gRom   = snitt(k => faktor(k, "romoppv") * vekt(k, 0))
+               - vedOver * SYSTEMFAKTOR.ved_pellets.romoppv * VEKT.ved_pellets[0] + vedOver;
+  const oppvData = kilder.length === 1
+    ? (OPPVARMING_DATA[kilder[0].kilde] || OPPVARMING_DATA.direkte_el)
+    : { label: kilder.map(k => OPPVARMING_DATA[k.kilde]?.label || k.kilde).join(" + "),
+        COP: snitt(k => OPPVARMING_DATA[k]?.COP || 1.0), primær: snitt(k => OPPVARMING_DATA[k]?.primær || 2.0),
+        ikon: OPPVARMING_DATA[kilder[0].kilde]?.ikon || "🏠" };
+  // Pris per kWh levert energi. SYSTEMFAKTOR har allerede trukket fra varmepumpens gevinst,
+  // så strømmen skal ha full pris. Lys, utstyr og vifter går alltid på strøm.
+  const strømpris    = strømprisFor(klima.id, norgespris);
+  const vannkilde    = k => (["fjernvarme", "biokjel"].includes(k) ? energipris(k, strømpris) : strømpris);
+  const weightedCost = snitt(k => faktor(k, "romoppv") * energipris(k, strømpris)) / fRom;
+  const vannpris     = snitt(k => faktor(k, "tappevann") * vannkilde(k)) / fVann;
 
   // ── U-verdier justert for oppgitt standard ──
   let u_vegg = bygData.u_vegg, u_tak = bygData.u_tak, lufttetthet = bygData.lufttetthet;
@@ -192,28 +251,44 @@ export function beregnEnergi(input) {
   const A_vegg     = Math.max(4 * side * 2.7 * etg - A_vindu, 0);
 
   // ── Transmisjonstap (W/K) inkl. kuldebroer; boligfaktor for delte flater ──
-  const HT = (u_vegg * A_vegg + u_tak * fotavtrykk + bygData.u_gulv * fotavtrykk
-            + u_vindu * A_vindu + kuldebro(byggeår) * areal) * bolig.faktor;
+  const transmisjon = (uVegg, uTak, uVindu) => (uVegg * A_vegg + uTak * fotavtrykk + bygData.u_gulv * fotavtrykk
+            + uVindu * A_vindu + kuldebro(byggeår) * areal) * bolig.faktor;
 
   // ── Ventilasjon + infiltrasjon (W/K) ──
   // Infiltrasjon = n50 × 0,07 (NS-EN 12831-forenkling) – n50 er IKKE reell luftveksling.
   // Boliger fra 2008+ antas å ha balansert ventilasjon med 65 % varmegjenvinning.
   const balansert = byggeår >= 2008;
-  const ach = (balansert ? 0.5 * 0.35 : 0.5) + lufttetthet * 0.07;
-  const Hv  = ach * areal * 2.4 * 0.33;
-  const H   = HT + Hv;
+  const luft = (gjenvinner, n50) => ((gjenvinner ? 0.5 * 0.35 : 0.5) + n50 * 0.07) * areal * 2.4 * 0.33;
+  const HT  = transmisjon(u_vegg, u_tak, u_vindu);
+  const Hv  = luft(balansert, lufttetthet);
 
   // ── Netto romoppvarming per m² ──
-  const nettoOppv = HDD => {
+  const nettoOppv = (HDD, H = HT + Hv) => {
     const tap = H * HDD * 24 / 1000 / areal;
     return Math.max(tap - Math.min(GRATISVARME, 0.6 * tap), 10);
   };
   const vifter = balansert ? 6 : 0;
 
+  // ── Hvor mye hvert tiltak på selve huset kutter oppvarmingen ──
+  // Regnet med de samme U-verdiene som resten av modellen, så et hus som allerede har
+  // tett tak eller 3-lags vinduer ikke får kreditt for å gjøre jobben en gang til.
+  const nettoNå = nettoOppv(HDD_NORM);
+  const kutt = H => Math.max(0, 1 - nettoOppv(HDD_NORM, H) / nettoNå);
+  const medIsolasjon = (u, R) => 1 / (1 / u + R); // R = ny isolasjons varmemotstand, m²K/W
+  const sparing = {
+    isolering_loft:   kutt(transmisjon(u_vegg, medIsolasjon(u_tak, 5.0), u_vindu) + Hv),  // 20 cm
+    isolering_vegger: kutt(transmisjon(medIsolasjon(u_vegg, 2.2), u_tak, u_vindu) + Hv),  // 10 cm med bindingsverk
+    vinduer:          kutt(transmisjon(u_vegg, u_tak, Math.min(u_vindu, 0.9)) + Hv),
+    ytterdører:       byggeår < 2008 ? kutt(HT - 4 * 1.0 * bolig.faktor + Hv) : 0,        // to dører, 4 m², U ned 1,0
+    tetting:          kutt(HT + luft(balansert, lufttetthet * 0.75)),                     // 25 % mindre luftlekkasje
+    // Gjenvinneren trenger strøm til vifter (6 kWh/m²), som trekkes fra gevinsten
+    ventilasjon:      balansert ? 0 : Math.max(0, kutt(HT + luft(true, lufttetthet)) - 6 / (nettoNå * fRom)),
+  };
+
   // KARAKTER: vektet levert energi med normert klima (Oslo), slik at boliger i hele
   // landet kan sammenlignes. Klimasonen påvirker bare forbruk og kostnad.
-  const oppvLevert  = nettoOppv(HDD_NORM) * fRom * vRom;
-  const fastLevert  = TAPPEVANN * fVann * vVann + FAST_EL + vifter;
+  const oppvLevert  = nettoNå * gRom;
+  const fastLevert  = TAPPEVANN * gVann + FAST_EL + vifter;
   const Q_levert    = Math.round(oppvLevert + fastLevert);
   const kategori    = bolig.id === "leilighet" ? "boligblokk" : "småhus";
 
@@ -221,17 +296,17 @@ export function beregnEnergi(input) {
   const oppvLevertLokal = nettoOppv(klima.HDD) * fRom;
   const totalKwh        = Math.round((oppvLevertLokal + TAPPEVANN * fVann + FAST_EL + vifter) * areal);
   const oppvarmingKwh   = Math.round(oppvLevertLokal * areal);
+  const strømkostnad    = Math.round((oppvLevertLokal * weightedCost + TAPPEVANN * fVann * vannpris + (FAST_EL + vifter) * strømpris) * areal);
 
   const Q_primær = Math.round(Q_levert * oppvData.primær);
   const merkeObj = karakterFor(Q_levert, areal, kategori);
-  // Potensial: alle anbefalte tiltak ≈ 55 % reduksjon av oppvarmingsdelen
-  const merkePot = karakterFor(Math.round(oppvLevert * 0.45 + fastLevert), areal, kategori);
 
   return { kwhPerM2: Q_levert, primærPerM2: Q_primær, totalKwh, oppvarmingKwh, areal,
            oppvLevertPerM2: Math.round(oppvLevert), fastLevertPerM2: Math.round(fastLevert),
-           merke: merkeObj, merkePotensial: merkePot, kategori, bygData, klima, bolig, oppvData,
-           u_vegg, u_tak, u_vindu, lufttetthet, weightedCost, fRom,
-           strømkostnad: Math.round(totalKwh * weightedCost) };
+           merke: merkeObj, kategori, bygData, klima, bolig, oppvData,
+           u_vegg, u_tak, u_vindu, lufttetthet, weightedCost, strømpris, norgespris: !!norgespris, fRom, gRom,
+           sparing, geometri: { areal, A_tak: fotavtrykk, A_vegg: A_vegg * Math.min(bolig.faktor, 1), A_vindu },
+           strømkostnad };
 }
 // Varmepumper: virkningsgrad (SPF) og hvor stor del av varmebehovet de dekker.
 // Samme tall som SYSTEMFAKTOR over. Resten dekkes av dagens oppvarming.
@@ -240,25 +315,28 @@ const VARMEPUMPE = {
   varmepumpe_lv: { spf: 2.8, dekning: 0.70 },
   bergvarme:     { spf: 3.5, dekning: 0.95 },
 };
-const STRØMPRIS = ENERGIKOST.direkte_el;
 
 // En varmepumpe endrer ikke varmebehovet, men hvor mye energi som må leveres for å dekke det.
 // Effekten avhenger derfor av dagens oppvarming: fra panelovner er gevinsten stor, fra
 // ved, olje eller en kombinasjon er den en annen. Gir andel spart levert oppvarmingsenergi
-// og årlig besparelse i kr. Returnerer null for tiltak som ikke er varmepumper.
+// (kWh_pct), andel spart i energimerket der fjernvarme og bio teller mindre (merke_pct) og årlig
+// besparelse i kr. Returnerer null for tiltak som ikke er varmepumper.
 export function varmepumpeEffekt(id, resultat) {
   const vp = VARMEPUMPE[id];
   const fNå = resultat.fRom;
   if (!vp || !fNå) return null;
   const fNy = vp.dekning / vp.spf + (1 - vp.dekning) * fNå;
   const kWh_pct = Math.max(0, 1 - fNy / fNå);
+  const gNå = resultat.gRom || fNå;
+  const merke_pct = Math.max(0, 1 - (vp.dekning / vp.spf + (1 - vp.dekning) * gNå) / gNå);
   const oppvKwh = resultat.oppvarmingKwh || 0;
   const kostNå = oppvKwh * resultat.weightedCost;
   const nettoBehov = oppvKwh / fNå;
-  const kostEtter = vp.dekning * nettoBehov / vp.spf * STRØMPRIS + (1 - vp.dekning) * oppvKwh * resultat.weightedCost;
-  return { kWh_pct, besparelse_kr: Math.max(0, Math.round(kostNå - kostEtter)) };
+  const kostEtter = vp.dekning * nettoBehov / vp.spf * resultat.strømpris + (1 - vp.dekning) * oppvKwh * resultat.weightedCost;
+  return { kWh_pct, merke_pct, besparelse_kr: Math.max(0, Math.round(kostNå - kostEtter)) };
 }
 
+const MAKS_ÅR_ANBEFALT = 25;
 export function beregnTiltak(resultat, input) {
   // Worse energy grade → more urgent → higher effective priority thresholds
   const gradeFaktor = { A: 0.6, B: 0.75, C: 0.9, D: 1.0, E: 1.4, F: 1.8, G: 2.2 }[resultat.merke.merke] || 1.0;
@@ -271,8 +349,8 @@ export function beregnTiltak(resultat, input) {
     }
     if (!t.passer_for.includes("alle") && !t.passer_for.includes(input.boligtype)) return false;
     if (t.min_areal && input.areal < t.min_areal) return false;
-    // Only skip veggisolering for already efficient homes (A/B merke)
-    if (t.id === "isolering_vegger" && resultat.kwhPerM2 < 100) return false;
+    // Ikke foreslå noe boligen allerede har: 3-lags vinduer, balansert ventilasjon, godt isolert tak osv.
+    if (t.id in resultat.sparing && resultat.sparing[t.id] < 0.01) return false;
     return true;
   }).map(t => {
     // ── Enova-regler (verifisert mot enova.no juni 2026) ──
@@ -280,45 +358,62 @@ export function beregnTiltak(resultat, input) {
     // 2. Bygningskropp-tiltak (isolering/vinduer/dører) krever byggesøknad før 1. juli 1997.
     const byggeårNum = Number(input.byggeår) || 1978;
     const KREVER_FØR_1997 = ["isolering_loft", "isolering_vegger", "vinduer", "ytterdører"];
-    let støtte_min = t.støtte_min, støtte_max = t.støtte_max, enovaMerknad = null;
+    let støtte_max = Math.round(ENOVA_PER_M2[t.id]?.(resultat.geometri) ?? t.støtte_max), enovaMerknad = null;
     if (input.boligtype === "hytte" && støtte_max > 0) {
-      støtte_min = 0; støtte_max = 0;
+      støtte_max = 0;
       enovaMerknad = "Enova støtter ikke fritidsboliger – kun helårsbolig";
     } else if (byggeårNum >= 1997 && KREVER_FØR_1997.includes(t.id) && støtte_max > 0) {
-      støtte_min = 0; støtte_max = 0;
+      støtte_max = 0;
       enovaMerknad = "Enova-støtte gjelder kun boliger med byggesøknad før 1. juli 1997";
     }
     // ── Besparelse ──
     // kWh_pct er andel av OPPVARMINGSBEHOVET (ikke totalforbruket) tiltaket sparer.
-    // Solceller: fast produksjon (850 kWh/kWp, typisk 7 kW anlegg), verdsatt til
-    // ~0,90 kr/kWh (blanding av egetbruk og plusskundesalg).
+    // kr_pct er samme andel i kroner. De er ulike når en varmepumpe bytter energikilde.
+    // Solceller: halvparten brukes selv til full strømpris, resten selges til kraftpris uten mva (antakelse).
     const vpEffekt = varmepumpeEffekt(t.id, resultat);
-    const kWh_pct  = vpEffekt ? vpEffekt.kWh_pct : t.kWh_pct;
+    const kWh_pct  = vpEffekt ? vpEffekt.kWh_pct : resultat.sparing[t.id] ?? t.kWh_pct ?? 0;
+    const merke_pct = vpEffekt ? vpEffekt.merke_pct : kWh_pct;
+    const oppvKostnad = (resultat.oppvarmingKwh || 0) * resultat.weightedCost;
     const besparelse_kr = t.id === "solceller"
-      ? Math.round(7 * 850 * 0.90)
+      ? Math.round(SOL_KWH * (0.5 * resultat.strømpris + 0.5 * (KRAFT_SNITT[resultat.klima.id] ?? KRAFT_SNITT[3])))
       : vpEffekt ? vpEffekt.besparelse_kr
-      : Math.round((resultat.oppvarmingKwh || 0) * t.kWh_pct * resultat.weightedCost);
-    const kostnad_snitt = Math.round((t.kostnad_min + t.kostnad_max) / 2);
+      : Math.round(oppvKostnad * kWh_pct);
+    const kr_pct = t.id === "solceller" || !oppvKostnad ? 0 : besparelse_kr / oppvKostnad;
+    // ── Kostnad ──
+    let [kostnad_min, kostnad_max] = tiltakKostnad(t.id, resultat.geometri);
+    const pumpepris = (kostnad_min + kostnad_max) / 2;
+    const utenVannbåren = KREVER_VANNBÅREN.includes(t.id) && input.vannbåren !== "ja";
+    let merknad = null;
+    if (utenVannbåren) {
+      const [rørMin, rørMaks] = VANNBÅREN_PER_M2.map(p => Math.round(p * input.areal / 1000) * 1000);
+      kostnad_min += rørMin; kostnad_max += rørMaks;
+      merknad = `Krever vannbåren varme. Vi har lagt til ca. ${kr((rørMin + rørMaks) / 2)} for det.`;
+    }
+    const kostnad_snitt = Math.round((kostnad_min + kostnad_max) / 2);
     // Estimert Enova-støtte: Enova gir 25 % av kostnaden opp til makssatsen.
     // Solceller: 2 500 kr/kW for det samme 7 kW-anlegget som besparelsen bygger på.
     // Feltet heter fortsatt støtte_snitt fordi backend/PDF leser det navnet.
     const støtte_snitt  = støtte_max <= 0 ? 0
-      : t.id === "solceller" ? Math.min(7 * 2500, støtte_max)
-      : Math.min(Math.round(kostnad_snitt * 0.25 / 500) * 500, støtte_max);
+      : Math.min(Math.round((utenVannbåren ? pumpepris : kostnad_snitt) * 0.25 / 500) * 500, støtte_max);
     const netto         = kostnad_snitt - støtte_snitt;
     const tilbake       = besparelse_kr > 0 ? Math.round(netto / besparelse_kr) : 99;
     const effTerskel    = Math.round(t.prioritet_terskel * gradeFaktor);
     const prioritet     = tilbake <= effTerskel ? "høy" : tilbake <= effTerskel * 1.8 ? "middels" : "lav";
-    return { ...t, kWh_pct, støtte_min, støtte_max, enovaMerknad, besparelse_kr, støtte_snitt, kostnad_snitt, netto, tilbakebetaling: tilbake, prioritet };
+    return { ...t, beskrivelse: merknad ? `${merknad} ${t.beskrivelse.replace("Krever energibrønn og vannbåren varme.", "Krever energibrønn.").replace(" Krever vannbåren varme.", "")}` : t.beskrivelse,
+             kWh_pct, merke_pct, kr_pct, støtte_max, enovaMerknad, merknad, utenVannbåren, besparelse_kr, støtte_snitt,
+             kostnad_min, kostnad_max, kostnad_snitt, netto, tilbakebetaling: tilbake, prioritet,
+             produksjon_kwh: t.id === "solceller" ? SOL_KWH : 0 };
   }).sort((a, b) => a.tilbakebetaling - b.tilbakebetaling);
 
   // Marker topp 3 som "anbefalt": balanserer kWh-besparelse (karakter + strøm)
   // mot tilbakebetalingstid (ROI). Brukes i UI - "Anbefalt"-badgen og som
   // standardvalg i OppgraderingsFlow. Begrens til maks én varmepumpe i topp 3
   // - du installerer ikke luft/luft + luft/vann + bergvarme samtidig.
+  // Aldri noe som krever at boligen først får vannbåren varme, eller som bruker over 25 år
+  // på å betale seg. Da kan det bli færre enn tre.
   const score = t => (t.kWh_pct || 0) - (t.tilbakebetaling || 99) / 100;
   const erVarmepumpe = id => id === "varmepumpe_ll" || id === "varmepumpe_lv" || id === "bergvarme";
-  const sortertScore = [...resultatListe].sort((a, b) => score(b) - score(a));
+  const sortertScore = resultatListe.filter(t => !t.utenVannbåren && t.tilbakebetaling <= MAKS_ÅR_ANBEFALT).sort((a, b) => score(b) - score(a));
   const topp = [];
   let varmepumpeValgt = false;
   for (const t of sortertScore) {
@@ -337,21 +432,67 @@ export function beregnTiltak(resultat, input) {
 // Samme modell som totalen i OppgraderingsFlow: tiltak overlapper multiplikativt
 // og virker bare på oppvarmingsdelen. Siste steg gir derfor samme merke som totalen.
 // "Velg alle" tar med alle tiltak, men bare varmepumpen som sparer mest
+// av dem boligen er klar for (vannbåren varme)
 export function velgAlleIder(tiltak) {
-  const vp = tiltak.filter(t => VARMEPUMPE[t.id]);
+  const pumper = tiltak.filter(t => VARMEPUMPE[t.id]);
+  const passer = pumper.filter(t => !t.utenVannbåren);
+  const vp = passer.length ? passer : pumper;
   const beste = vp.reduce((a, b) => (!a || (b.besparelse_kr || 0) > (a.besparelse_kr || 0) ? b : a), null);
   return tiltak.filter(t => !VARMEPUMPE[t.id] || t === beste).map(t => t.id);
 }
 
+// besparelse_kr og tilbakebetaling regnes om til det steget sparer etter stegene før,
+// slik at kronene i planen kan legges sammen uten å telle samme varme to ganger.
 export function planSteg(resultat, valgTiltak) {
   const fastDel = resultat.fastLevertPerM2 ?? 59;
   const oppvDel = resultat.oppvLevertPerM2 ?? Math.max(resultat.kwhPerM2 - fastDel, 10);
-  let rest = 1;
+  let restMerke = 1, restKr = 1;
   return valgTiltak.map(t => {
-    rest *= 1 - (t.kWh_pct || 0);
-    const kwhEtter = Math.round(fastDel + oppvDel * rest);
-    return { ...t, kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal, resultat.kategori) };
+    // Solceller virker på strømregningen, ikke på oppvarmingen, og overlapper ikke
+    const besparelse_kr = Math.round((t.besparelse_kr || 0) * (t.produksjon_kwh ? 1 : restKr));
+    restMerke *= 1 - (t.merke_pct ?? t.kWh_pct ?? 0);
+    restKr    *= 1 - (t.kr_pct ?? t.kWh_pct ?? 0);
+    const kwhEtter = Math.round(fastDel + oppvDel * restMerke);
+    return { ...t, besparelse_kr, tilbakebetaling: besparelse_kr > 0 ? Math.min(99, Math.round(t.netto / besparelse_kr)) : 99,
+             kwhEtter, merkeEtter: karakterFor(kwhEtter, resultat.areal, resultat.kategori) };
   });
+}
+
+// Hele analysen: resultat, tiltak og merket boligen får med de anbefalte tiltakene
+export function analyser(input) {
+  const r = beregnEnergi(input);
+  const tiltak = beregnTiltak(r, input);
+  const plan = planSteg(r, tiltak.filter(t => t.anbefalt));
+  return { ...r, tiltak, merkePotensial: plan.length ? plan[plan.length - 1].merkeEtter : r.merke };
+}
+
+// Norgespris eller vanlig strømavtale. Ligger rett under energikostnaden fordi det er den tallet gjelder.
+function NorgesprisValg({ resultat, onVelg }) {
+  const pris = resultat.strømpris.toFixed(2).replace(".", ",");
+  return (
+    <div style={{background:C.section,borderRadius:12,padding:"12px 14px",marginTop:10}}>
+      <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,flexWrap:"wrap"}}>
+        <div id="norgespris-spm" style={{fontSize:"0.88rem",fontWeight:500,color:C.navyDark}}>Har du Norgespris på strøm?</div>
+        <div role="group" aria-labelledby="norgespris-spm" style={{display:"flex",gap:6}}>
+          {[["Nei", false], ["Ja", true]].map(([tekst, verdi]) => {
+            const valgt = !!resultat.norgespris === verdi;
+            return (
+              <button key={tekst} type="button" aria-pressed={valgt} onClick={() => !valgt && onVelg(verdi)}
+                style={{minWidth:64,minHeight:44,borderRadius:10,cursor:"pointer",fontFamily:"inherit",fontSize:"0.88rem",fontWeight:500,
+                  border:`1.5px solid ${valgt ? C.navy : C.border}`,background:valgt ? C.navy : C.white,color:valgt ? C.white : C.navyDark}}>
+                {tekst}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <div style={{fontSize:"0.78rem",color:C.muted,marginTop:8,lineHeight:1.5}}>
+        Vi regner med {pris} kr per kWh, med nettleie og avgifter. {resultat.norgespris
+          ? "Det er Norgespris for 2027, og tallene over er regnet på nytt."
+          : "Det er snittet for området ditt de siste to årene, etter strømstøtte."} Fastleddet i nettleien kommer i tillegg.
+      </div>
+    </div>
+  );
 }
 
 function PlanStegForSteg({ resultat, valgTiltak }) {
@@ -397,7 +538,7 @@ function PlanStegForSteg({ resultat, valgTiltak }) {
                   <div><dt style={{color:C.muted}}>Kostnad</dt><dd style={{margin:0,fontWeight:500}}>ca. {kr(t.kostnad_snitt)}</dd></div>
                   <div><dt style={{color:C.muted}}>Enova</dt><dd style={{margin:0,fontWeight:500,color:t.støtte_snitt > 0 ? C.green : C.muted}}>{t.støtte_snitt > 0 ? `ca. ${kr(t.støtte_snitt)}` : "Ingen støtte"}</dd></div>
                   <div><dt style={{color:C.muted}}>Sparer</dt><dd style={{margin:0,fontWeight:500}}>{kr(t.besparelse_kr)}/år</dd></div>
-                  <div><dt style={{color:C.muted}}>Betaler seg</dt><dd style={{margin:0,fontWeight:500}}>{t.tilbakebetaling >= 99 ? "–" : `${t.tilbakebetaling} år`}</dd></div>
+                  <div><dt style={{color:C.muted}}>Betaler seg</dt><dd style={{margin:0,fontWeight:500}}>{t.tilbakebetaling > 30 ? "over 30 år" : `${t.tilbakebetaling} år`}</dd></div>
                 </dl>
               </div>
             </li>
@@ -405,7 +546,7 @@ function PlanStegForSteg({ resultat, valgTiltak }) {
         })}
       </ol>
       <p style={{fontSize:"0.8rem",color:C.muted,margin:"14px 0 0",lineHeight:1.5}}>
-        Merket etter hvert steg er et estimat. Søk Enova før du bestiller arbeidet.
+        Merket etter hvert steg er et estimat. «Sparer» viser hva steget gir etter stegene før, så tallene kan legges sammen. Søk Enova før du bestiller arbeidet.
         {steg.some(t => VARMEPUMPE[t.id]) && " Energimerket regnes ut fra hvor mye energi boligen kjøper. En varmepumpe kan derfor flytte merket mye, selv om huset ikke blir tettere."}
       </p>
     </div>
@@ -671,7 +812,9 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
 // ─────────────────────────────────────────────
 // OPPGRADERINGSFLOW (Premium – interaktiv 3-steg)
 // ─────────────────────────────────────────────
-function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNullstill }) {
+function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: startInput, sessionId, onNullstill }) {
+  const [input, setInput]       = useState(startInput);
+  const [resultat, setResultat] = useState(startResultat);
   // Steg 0 = resultat (energimerket), 1 = tiltaksvalg, 2 = sammenligning, 3 = sendt
   const [steg, setSteg]     = useState(0);
   const [valgte, setValgte] = useState(
@@ -694,15 +837,23 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
   // Enova gir maks 100 000 kr per bolig (2025–2028)
   const totStøtte   = Math.min(valgTiltak.reduce((s, t) => s + t.støtte_snitt, 0), ENOVA_MAKS_PER_BOLIG);
   const netto       = totInv - totStøtte;
-  const totBes      = valgTiltak.reduce((s, t) => s + t.besparelse_kr, 0);
-  const breakEven   = totBes > 0 ? Math.round(netto / totBes) : "–";
   // Tiltak overlapper: 15 % + 20 % sparer ikke 35 %, men 1−(0,85×0,80) = 32 %.
-  // Effekten gjelder bare OPPVARMINGSdelen – tappevann/lys/utstyr påvirkes ikke.
-  const kwhPctTotal = 1 - valgTiltak.reduce((p, t) => p * (1 - (t.kWh_pct || 0)), 1);
-  const fastDel     = resultat.fastLevertPerM2 ?? 59;
-  const oppvDel     = resultat.oppvLevertPerM2 ?? Math.max(resultat.kwhPerM2 - fastDel, 10);
-  const nyKwhPerM2  = Math.round(fastDel + oppvDel * (1 - kwhPctTotal));
-  const nyMerke     = karakterFor(nyKwhPerM2, resultat.areal, resultat.kategori);
+  // planSteg regner derfor ut både kroner og energimerke steg for steg.
+  const plan        = planSteg(resultat, valgTiltak);
+  const totBes      = plan.reduce((s, t) => s + t.besparelse_kr, 0);
+  const breakEven   = totBes > 0 ? Math.round(netto / totBes) : "–";
+  const nyKwhPerM2  = plan.length ? plan[plan.length - 1].kwhEtter : resultat.kwhPerM2;
+  const nyMerke     = plan.length ? plan[plan.length - 1].merkeEtter : resultat.merke;
+
+  // Strømprisen endrer både kostnad, besparelse og hvilke tiltak som lønner seg
+  function velgNorgespris(norgespris) {
+    const nyInput = { ...input, norgespris };
+    const nytt = analyser(nyInput);
+    setInput(nyInput);
+    setResultat(nytt);
+    setValgte(new Set(nytt.tiltak.filter(t => t.anbefalt).map(t => t.id)));
+    track("norgespris_valgt", { norgespris });
+  }
 
   // Et hus trenger bare én varmepumpe. Velger du en ny, fjernes den forrige,
   // ellers ville besparelsen bli talt to ganger.
@@ -804,6 +955,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                   </div>
                 )}
               </div>
+              <NorgesprisValg resultat={resultat} onVelg={velgNorgespris}/>
               <div style={{fontSize:"0.78rem",color:C.muted,marginTop:14,lineHeight:1.5}}>
                 Estimat ut fra byggeår, areal og oppvarming. Ikke en offisiell energiattest.
               </div>
@@ -821,7 +973,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
             <PlanStegForSteg resultat={resultat} valgTiltak={valgTiltak}/>
             <div style={S.card}>
               <div style={S.h2}>Juster tiltakene i planen</div>
-              <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene. Kryss av eller fjern for å endre planen over. Du kan velge én varmepumpe.</div>
+              <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene. Kryss av eller fjern for å endre planen over. Du kan velge én varmepumpe. Tallene her gjelder hvert tiltak alene. I planen over er de litt lavere, fordi tiltakene sparer noe av den samme varmen.</div>
               <div style={{display:"flex",gap:8,marginBottom:16}}>
                 <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set(velgAlleIder(resultat.tiltak)))}>Velg alle</button>
                 <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set())}>Fjern alle</button>
@@ -847,7 +999,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                         <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark}}>{t.navn}</div>
                         {t.anbefalt          && <span style={{background:C.green,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>Anbefalt</span>}
                         {t.enovaMerknad && <span style={{background:"#fef3e2",color:"#b45309",borderRadius:100,padding:"2px 9px",fontSize:"0.63rem",fontWeight:500,flexShrink:0}}>Uten Enova-støtte</span>}
-                        {!t.anbefalt && t.prioritet==="høy"    && <span style={{background:C.gold,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>God ROI</span>}
+                        {!t.anbefalt && !t.utenVannbåren && t.tilbakebetaling<=10 && <span style={{background:C.gold,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>Betaler seg raskt</span>}
                       </div>
                       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
                         <div style={{background:C.section,borderRadius:8,padding:"7px 10px"}}>
@@ -859,6 +1011,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
                           <div style={{fontSize:"0.8rem",fontWeight:500,color:C.green}}>~{t.besparelse_kr.toLocaleString("no")} kr</div>
                         </div>
                       </div>
+                      {t.merknad && <div style={{fontSize:"0.76rem",color:C.muted,marginTop:8,lineHeight:1.5}}>{t.merknad}</div>}
                     </div>
                   </div>
                 );
@@ -932,7 +1085,7 @@ function OppgraderingsFlow({ resultat, epost: epostProp, input, sessionId, onNul
 
               <div style={{fontWeight:500,fontSize:"0.82rem",color:C.navyDark,marginBottom:4}}>Enova-støtte per tiltak</div>
               <div style={{fontSize:"0.75rem",color:C.muted,marginBottom:10}}>Estimert som 25 % av typisk kostnad, begrenset av Enovas makssats per tiltak og 100 000 kr per bolig.</div>
-              {valgTiltak.map(t => (
+              {plan.map(t => (
                 <div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 0",borderBottom:`1px solid ${C.section}`}}>
                   <div>
                     <div style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark}}>{t.navn}</div>
@@ -1255,7 +1408,7 @@ function Forbehold({ resultat }) {
         <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.65,marginTop:10}}>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Dette er et estimat, ikke et offisielt energimerke.</strong> Offisiell energiattest registreres hos Enova – du kan lage den selv eller få hjelp av en energirådgiver. Karakter A krever i tillegg gjennomført tetthetskontroll.</p>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> regnes med samme klima for hele landet og karaktergrenser som avhenger av arealet. Vi bruker Enovas skala fra 2026, der fjernvarme og ved teller mindre enn strøm. Klimasonen du valgte påvirker bare kostnadsestimatet. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
-          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Økonomien</strong> bruker strømpris {(resultat?.weightedCost ?? 1.4).toFixed(2).replace(".",",")} kr/kWh (SSB-nivå inkl. nettleie og avgifter), typiske håndverkerpriser og antar at tiltakene utføres fagmessig. Besparelser ved kombinasjon av tiltak er beregnet multiplikativt (tiltak overlapper – to tiltak på 20 % gir 36 %, ikke 40 %). Solcellegevinst antar ca. 7 kW anlegg og 0,90 kr/kWh verdi.</p>
+          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Økonomien</strong> regner med strømpris {resultat.strømpris.toFixed(2).replace(".",",")} kr/kWh {resultat.norgespris ? "(Norgespris for 2027, 45 øre uten mva" : "(snittpris for området fra januar 2025 til november 2026 etter strømstøtte"}, pluss energiledd i nettleien og avgifter). Norgespris gjelder inntil 5 000 kWh i måneden, eller 1 000 kWh for hytter. Kostnadene er markedsanslag etter størrelsen på boligen, ikke tilbud. Tiltak som gjøres sammen sparer noe av den samme varmen, og det er trukket fra: to tiltak på 20 % gir 36 %, ikke 40 %. For solceller regner vi med 7 kW og at du bruker halvparten av strømmen selv.</p>
           <p style={{margin:0}}><strong style={{color:C.navyDark}}>Enova-støtte</strong> (satser per juni 2026): 25 % av kostnad opp til makssats per tiltak, maks 100 000 kr per bolig 2025–2028. Kun helårsbolig – ikke fritidsbolig. Isolering/vinduer/dører krever byggesøknad før 1. juli 1997. Du må søke og få godkjenning FØR arbeidet starter. Sjekk alltid gjeldende vilkår på enova.no.</p>
         </div>
       )}
@@ -1277,11 +1430,12 @@ function FeedbackBoks({ merke }) {
     if (!valgt) { setFeil("Velg ett av alternativene over"); return; }
     setSender(true); setFeil("");
     try {
-      await fetch(`${BACKEND}/api/feedback`, {
+      const res = await fetch(`${BACKEND}/api/feedback`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ betalingsvilje: valgt, kommentar: kommentar.slice(0, 1000), merke: merke || "" }),
+        body: JSON.stringify({ nyttig: valgt, kommentar: kommentar.slice(0, 1000), merke: merke || "" }),
       });
+      if (!res.ok) throw new Error("Feil fra server");
       setSendt(true);
     } catch (_) {
       setFeil("Kunne ikke sende. Prøv igjen om litt.");
@@ -1299,22 +1453,23 @@ function FeedbackBoks({ merke }) {
   }
 
   const alternativer = [
-    { id: "199", label: "Ja, 199 kr" },
-    { id: "399", label: "Ja, 399 kr" },
-    { id: "nei", label: "Nei" },
+    { id: "ja",   label: "Ja" },
+    { id: "delvis", label: "Delvis" },
+    { id: "nei",  label: "Nei" },
   ];
 
   return (
     <div style={{...S.card,marginTop:24,border:`1.5px dashed ${C.green}55`,background:`${C.green}06`}}>
       <div style={S.tag}>Hjelp oss å forbedre BoligEffekt</div>
       <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:14}}>
-        Ville du betalt for denne rapporten?
+        Var dette nyttig for deg?
       </div>
       <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
         {alternativer.map(a => (
           <button
             key={a.id}
             onClick={() => setValgt(a.id)}
+            aria-pressed={valgt === a.id}
             style={{
               flex:"1 1 100px",
               padding:"10px 12px",
@@ -1334,7 +1489,8 @@ function FeedbackBoks({ merke }) {
       <textarea
         value={kommentar}
         onChange={e => setKommentar(e.target.value)}
-        placeholder="Hva synes du om rapporten? (valgfritt)"
+        placeholder="Hva var bra, og hva manglet? (valgfritt)"
+        aria-label="Kommentar"
         rows={3}
         maxLength={1000}
         style={{...S.inp,resize:"vertical",fontFamily:"inherit",minHeight:64}}
@@ -1491,7 +1647,7 @@ function FullRapport({ resultat, epost, pdfSendt, pakke, onNullstill }) {
                 <div style={{fontSize:"0.8rem",color:C.muted,marginBottom:12,lineHeight:1.55}}>{t.beskrivelse}</div>
                 <div className="be-grid-4" style={{gap:6}}>
                   {[
-                    {l:"Enova-støtte",v:`${t.støtte_min/1000}–${t.støtte_max/1000}k kr`,c:C.green},
+                    {l:"Enova-støtte",v:`ca. ${kr(t.støtte_snitt)}`,c:C.green},
                     {l:"Est. kostnad",v:`${Math.round(t.kostnad_min/1000)}–${Math.round(t.kostnad_max/1000)}k kr`,c:C.navyDark},
                     {l:"Årsbesparelse",v:`~${t.besparelse_kr.toLocaleString("no")} kr`,c:C.navyDark},
                     {l:"Tilbakebetaling",v:t.tilbakebetaling<=30?`${t.tilbakebetaling} år`:">30 år",c:C.navyDark},
@@ -2136,11 +2292,11 @@ function ChatbotInnhold() {
 const MODAL_INNHOLD = {
   personvern: {
     tittel: "Personvernerklæring",
-    tekst: "BoligEffekt behandler kun informasjonen du oppgir i kalkulatoren for å beregne energimerke og gi anbefalinger. Vi lagrer ikke personopplysninger uten ditt samtykke. Ved kjøp av rapport lagres e-postadressen din for å sende rapporten. Betaling håndteres av Stripe og vi har ikke tilgang til kortinformasjon. Kontakt: kontakt@boligeffekt.no. Behandlingsansvarlig: BoligEffekt AS.",
+    tekst: "BoligEffekt behandler kun informasjonen du oppgir i kalkulatoren for å beregne energimerke og gi anbefalinger. Vi lagrer ikke personopplysninger uten ditt samtykke. Ved kjøp av rapport lagres e-postadressen din for å sende rapporten. Betaling håndteres av Stripe og vi har ikke tilgang til kortinformasjon. Kontakt: kontakt@boligeffekt.no. BoligEffekt er et privat prosjekt, ikke et registrert firma.",
   },
   vilkår: {
     tittel: "Vilkår for bruk",
-    tekst: "BoligEffekts energianalyse er et estimeringsverktøy basert på NS-EN ISO 52000 og TEK-historikk. Resultatene er veiledende og ikke et offisielt energimerke. Offisiell energiattest lages hos Enova – av boligeieren selv eller med hjelp fra en energirådgiver. BoligEffekt AS er ikke ansvarlig for beslutninger tatt på bakgrunn av estimatene. Kjøp av rapport gir engangstilgang. Ingen refusjon etter at rapporten er generert og sendt.",
+    tekst: "BoligEffekts energianalyse er et estimeringsverktøy basert på NS-EN ISO 52000 og TEK-historikk. Resultatene er veiledende og ikke et offisielt energimerke. Offisiell energiattest lages hos Enova – av boligeieren selv eller med hjelp fra en energirådgiver. BoligEffekt er ikke ansvarlig for beslutninger tatt på bakgrunn av estimatene. Kjøp av rapport gir engangstilgang. Ingen refusjon etter at rapporten er generert og sendt.",
   },
   ki: {
     tittel: "Bruk av kunstig intelligens",
@@ -2153,7 +2309,7 @@ export default function App() {
   const [steg, setSteg]             = useState(0);
   const [svar, setSvar]             = useState({});
   const [oppvarmingValg, setOppvarmingValg] = useState([]); // [{kilde, andel}]
-  const [avForm, setAvForm]         = useState({ areal:"", byggeår:"", boligtype:"enebolig", klimasone:"3", oppvarming:"direkte_el", vinduer_type:"dobbel", isolering_nivå:"normal", antall_etasjer:2, adresse:"" });
+  const [avForm, setAvForm]         = useState({ areal:"", byggeår:"", boligtype:"enebolig", klimasone:"3", oppvarming:"direkte_el", vinduer_type:"dobbel", isolering_nivå:"normal", antall_etasjer:2, vannbåren:"vet_ikke", adresse:"" });
   const [resultat, setResultat]     = useState(null);
   const [input, setInput]           = useState(null);
   const [betalt, setBetalt]         = useState(false);
@@ -2191,20 +2347,23 @@ export default function App() {
   }, []);
 
   function lagOgVis(inp) {
-    const r = beregnEnergi(inp);
-    const t = beregnTiltak(r, inp);
-    setResultat({ ...r, tiltak: t });
+    const r = analyser(inp);
+    setResultat(r);
     setInput(inp);
     setBetalt(FREE_MODE);
     setSkjerm("resultat");
     track("quiz_completed", { grade: r.merke.merke });
   }
 
+  function tilInput(sv) {
+    return { areal: sv.areal||100, byggeår: sv.byggeår||1978, boligtype: sv.boligtype||"enebolig", klimasone: sv.klimasone||"3", oppvarming: sv.oppvarming||"direkte_el", vannbåren: sv.vannbåren||"vet_ikke", vinduer_type: sv.vinduer_type||"dobbel", isolering_nivå:"normal", antall_etasjer:2, adresse: (sv.adresse||"").trim() };
+  }
+
   function velg(verdi) {
     const nyttSvar = { ...svar, [STEG[steg].id]: verdi };
     setSvar(nyttSvar);
     if (steg < STEG.length - 1) { setTimeout(() => setSteg(steg + 1), 260); }
-    else lagOgVis({ areal: nyttSvar.areal||100, byggeår: nyttSvar.byggeår||1978, boligtype: nyttSvar.boligtype||"enebolig", klimasone: nyttSvar.klimasone||"3", oppvarming: nyttSvar.oppvarming||"direkte_el", vinduer_type: nyttSvar.vinduer_type||"dobbel", isolering_nivå:"normal", antall_etasjer:2, adresse: (nyttSvar.adresse||"").trim() });
+    else lagOgVis(tilInput(nyttSvar));
   }
 
   // Forsiden viser første spørsmål direkte. Svaret lagres og quizen fortsetter på steg 2.
@@ -2269,6 +2428,7 @@ export default function App() {
               {lbl:"Boligtype",key:"boligtype",valg:BOLIGTYPER.map(b=>[b.id,b.label])},
               {lbl:"Klimasone",key:"klimasone",valg:KLIMASONER.map(k=>[k.id,k.label])},
               {lbl:"Oppvarming",key:"oppvarming",valg:Object.entries(OPPVARMING_DATA).map(([k,v])=>[k,v.label])},
+              {lbl:"Vannbåren varme",key:"vannbåren",valg:[["ja","Ja"],["nei","Nei"],["vet_ikke","Vet ikke"]]},
               {lbl:"Vinduer",key:"vinduer_type",valg:[["enkelt","Enkeltglass / eldre"],["dobbel","2-lags isolerglass"],["trippel","3-lags / nye"]]},
               {lbl:"Isoleringsnivå",key:"isolering_nivå",valg:[["dårlig","Dårlig – kald og trekkfull"],["normal","Normal"],["oppgradert","Godt isolert"]]},
               {lbl:"Antall etasjer",key:"antall_etasjer",valg:[["1","1 etasje"],["2","2 etasjer"],["3","3+ etasjer"]]},
@@ -2284,7 +2444,7 @@ export default function App() {
               <label style={S.lbl}>Boligens adresse <span style={{color:C.muted,fontWeight:400}}>(valgfritt – vises kun på rapporten)</span></label>
               <input style={S.inp} type="text" placeholder="f.eks. Storgata 1, 0001 Oslo" value={avForm.adresse} onChange={e=>setAvForm({...avForm,adresse:e.target.value})}/>
             </div>
-            <button className="be-btn-p" style={S.btnP} onClick={()=>lagOgVis({areal:Number(avForm.areal)||120,byggeår:Number(avForm.byggeår)||1978,boligtype:avForm.boligtype,klimasone:avForm.klimasone,oppvarming:avForm.oppvarming,vinduer_type:avForm.vinduer_type,isolering_nivå:avForm.isolering_nivå,antall_etasjer:Number(avForm.antall_etasjer)||2,adresse:(avForm.adresse||"").trim()})}>
+            <button className="be-btn-p" style={S.btnP} onClick={()=>lagOgVis({areal:Number(avForm.areal)||120,byggeår:Number(avForm.byggeår)||1978,boligtype:avForm.boligtype,klimasone:avForm.klimasone,oppvarming:avForm.oppvarming,vannbåren:avForm.vannbåren,vinduer_type:avForm.vinduer_type,isolering_nivå:avForm.isolering_nivå,antall_etasjer:Number(avForm.antall_etasjer)||2,adresse:(avForm.adresse||"").trim()})}>
               Beregn energimerke →
             </button>
           </div>
@@ -2336,7 +2496,7 @@ export default function App() {
         const nyttSvar = { ...svar, oppvarming: verdi };
         setSvar(nyttSvar);
         if (steg < STEG.length - 1) { setTimeout(() => setSteg(steg + 1), 260); }
-        else lagOgVis({ areal: nyttSvar.areal||100, byggeår: nyttSvar.byggeår||1978, boligtype: nyttSvar.boligtype||"enebolig", klimasone: nyttSvar.klimasone||"3", oppvarming: verdi, vinduer_type: nyttSvar.vinduer_type||"dobbel", isolering_nivå:"normal", antall_etasjer:2, adresse: (nyttSvar.adresse||"").trim() });
+        else lagOgVis(tilInput(nyttSvar));
       };
 
       const LABELS = ["Primær","Sekundær","Tertiær"];
@@ -2393,6 +2553,26 @@ export default function App() {
                 </div>
               )}
 
+              {/* Bare aktuelt der luft/vann og bergvarme kan foreslås */}
+              {oppvarmingValg.length > 0 && ["enebolig","rekkehus"].includes(svar.boligtype) && !oppvarmingValg.some(o => o.kilde === "varmepumpe_lv") && (
+                <div style={{...S.card,marginTop:16}}>
+                  <div id="vannbaren-spm" style={{fontWeight:500,fontSize:"0.95rem",color:C.navyDark}}>Har du vannbåren varme?</div>
+                  <div style={{fontSize:"0.82rem",color:C.muted,margin:"4px 0 12px",lineHeight:1.5}}>Radiatorer eller gulvvarme med varmt vann i rør. Noen varmepumper trenger det.</div>
+                  <div role="group" aria-labelledby="vannbaren-spm" style={{display:"flex",gap:8}}>
+                    {[["Ja","ja"],["Nei","nei"],["Vet ikke","vet_ikke"]].map(([tekst, verdi]) => {
+                      const valgt = svar.vannbåren === verdi;
+                      return (
+                        <button key={verdi} type="button" aria-pressed={valgt} onClick={() => setSvar({ ...svar, vannbåren: verdi })}
+                          style={{flex:1,minHeight:44,borderRadius:10,cursor:"pointer",fontFamily:"inherit",fontSize:"0.88rem",fontWeight:500,
+                            border:`1.5px solid ${valgt ? C.navy : C.border}`,background:valgt ? C.navy : C.white,color:valgt ? C.white : C.navyDark}}>
+                          {tekst}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               </div>{/* end be-slide-in */}
               <button
                 className="be-btn-p"
@@ -2416,7 +2596,7 @@ export default function App() {
         const nyttSvar = { ...svar, [s.id]: verdi };
         setSvar(nyttSvar);
         if (steg < STEG.length - 1) setSteg(steg + 1);
-        else lagOgVis({ areal: nyttSvar.areal||100, byggeår: nyttSvar.byggeår||1978, boligtype: nyttSvar.boligtype||"enebolig", klimasone: nyttSvar.klimasone||"3", oppvarming: nyttSvar.oppvarming||"direkte_el", vinduer_type: nyttSvar.vinduer_type||"dobbel", isolering_nivå:"normal", antall_etasjer:2, adresse: (verdi||"").trim() });
+        else lagOgVis(tilInput(nyttSvar));
       };
       return (
         <>

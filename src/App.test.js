@@ -1,7 +1,7 @@
 // @vercel/analytics leveres som ESM og kan ikke lastes av Jest i CRA – den trengs ikke i testene.
 jest.mock("@vercel/analytics", () => ({ track: jest.fn() }));
 
-import { beregnEnergi, beregnTiltak, karakterFor, planSteg, varmepumpeEffekt, velgAlleIder } from "./App";
+import { analyser, beregnEnergi, beregnTiltak, karakterFor, planSteg, strømprisFor, varmepumpeEffekt, velgAlleIder } from "./App";
 
 // Referanseboliger. Disse testene låser dagens modell, slik at en endring i
 // beregningen må gjøres bevisst (oppdater forventningen og skriv hvorfor).
@@ -29,11 +29,13 @@ describe("energimerke", () => {
     expect(analyse(bolig(overstyr)).r.merke.merke).toBe(merke);
   });
 
-  test("klimasone påvirker kostnad, ikke karakter", () => {
+  test("klimasone påvirker forbruk, ikke karakter", () => {
     const sør = analyse(bolig({ klimasone: "1" })).r;
     const nord = analyse(bolig({ klimasone: "5" })).r;
     expect(sør.merke.merke).toBe(nord.merke.merke);
-    expect(nord.strømkostnad).toBeGreaterThan(sør.strømkostnad);
+    expect(nord.totalKwh).toBeGreaterThan(sør.totalKwh);
+    // Kostnaden følger også strømprisen i området, og den er mye lavere i nord
+    expect(nord.strømpris).toBeLessThan(sør.strømpris);
   });
 
   test("karaktergrensene er arealavhengige (Enovas skala fra 2026)", () => {
@@ -145,8 +147,104 @@ describe("plan steg for steg", () => {
   });
 });
 
+describe("kroner", () => {
+  const sum = liste => liste.reduce((s, t) => s + t.besparelse_kr, 0);
+
+  test("planen teller ikke samme varme to ganger", () => {
+    const { r, tiltak } = analyse(bolig({ vannbåren: "ja" }));
+    const valgte = tiltak.filter(t => ["bergvarme", "isolering_loft", "ventilasjon"].includes(t.id));
+    const oppvarming = r.oppvarmingKwh * r.weightedCost;
+    const fasit = oppvarming * (1 - valgte.reduce((p, t) => p * (1 - t.kWh_pct), 1));
+    const plan = planSteg(r, valgte);
+    expect(Math.abs(sum(plan) - fasit)).toBeLessThan(5);
+    expect(sum(plan)).toBeLessThan(sum(valgte));
+    // Summen er den samme uansett rekkefølge
+    expect(Math.abs(sum(planSteg(r, [...valgte].reverse())) - sum(plan))).toBeLessThan(5);
+  });
+
+  test("alle tiltak til sammen sparer aldri mer enn oppvarmingen koster", () => {
+    for (const oppvarming of ["direkte_el", "fjernvarme", "ved_pellets", "olje_gass", "biokjel"]) {
+      const { r, tiltak } = analyse(bolig({ oppvarming, vannbåren: "ja" }));
+      const valgte = tiltak.filter(t => velgAlleIder(tiltak).includes(t.id) && t.id !== "solceller");
+      expect(sum(planSteg(r, valgte))).toBeLessThan(r.oppvarmingKwh * r.weightedCost);
+    }
+  });
+
+  test("varmepumpens gevinst trekkes bare fra én gang i energikostnaden", () => {
+    for (const oppvarming of ["direkte_el", "varmepumpe_ll", "varmepumpe_lv"]) {
+      const r = beregnEnergi(bolig({ oppvarming }));
+      expect(Math.abs(r.strømkostnad - r.totalKwh * r.strømpris)).toBeLessThan(150);
+    }
+  });
+
+  test("Norgespris gir lavere besparelse i sør, og ikke i Nord-Norge", () => {
+    // 45 øre + 25 % mva + 36 øre nettleie = 92 øre. Nord: 45 + 27 = 72 øre uten mva.
+    expect(strømprisFor("3", true)).toBeCloseTo(0.92, 2);
+    expect(strømprisFor("5", true)).toBeCloseTo(0.72, 2);
+    expect(strømprisFor("3")).toBeCloseTo(1.30, 2);
+    expect(strømprisFor("5")).toBeCloseTo(0.50, 2);
+    const finn = inp => analyse(inp).tiltak.find(t => t.id === "varmepumpe_ll").besparelse_kr;
+    expect(finn(bolig({ norgespris: true }))).toBeLessThan(finn(bolig()));
+  });
+
+  test("kostnaden følger størrelsen på boligen", () => {
+    const pris = (areal, id) => analyse(bolig({ areal, vannbåren: "ja" })).tiltak.find(t => t.id === id).kostnad_snitt;
+    for (const id of ["vinduer", "isolering_vegger", "ventilasjon", "bergvarme"]) {
+      expect(pris(300, id)).toBeGreaterThan(pris(65, id));
+    }
+  });
+});
+
+describe("tiltak som passer boligen", () => {
+  const id = inp => analyse(inp).tiltak.map(t => t.id);
+
+  test("foreslår ikke det boligen allerede har", () => {
+    expect(id(bolig({ vinduer_type: "trippel" }))).not.toContain("vinduer");
+    expect(id(bolig())).toContain("vinduer");
+    expect(id(bolig({ byggeår: 2012 }))).not.toContain("ventilasjon");
+    expect(id(bolig())).toContain("ventilasjon");
+  });
+
+  test.each(["nei", "vet_ikke", undefined])("uten vannbåren varme (%s) anbefales aldri bergvarme eller luft/vann", vannbåren => {
+    for (const areal of [65, 150, 300]) for (const byggeår of [1940, 1978, 2002, 2020]) for (const klimasone of ["1", "3", "5"]) {
+      const { tiltak } = analyse(bolig({ vannbåren, areal, byggeår, klimasone }));
+      for (const t of tiltak.filter(t => ["bergvarme", "varmepumpe_lv"].includes(t.id))) {
+        expect(t.anbefalt).toBe(false);
+        expect(t.merknad).toMatch(/Krever vannbåren varme/);
+      }
+    }
+  });
+
+  test("med vannbåren varme er rørene ikke med i prisen, og Enova-støtten er lik", () => {
+    const finn = v => analyse(bolig({ vannbåren: v })).tiltak.find(t => t.id === "bergvarme");
+    expect(finn("ja").merknad).toBeNull();
+    expect(finn("nei").kostnad_snitt - finn("ja").kostnad_snitt).toBe(131500);
+    expect(finn("nei").støtte_snitt).toBe(finn("ja").støtte_snitt);
+  });
+
+  test("tiltak som bruker over 25 år på å betale seg anbefales ikke", () => {
+    for (const byggeår of [1940, 1978, 2002, 2020]) for (const klimasone of ["1", "2", "3", "4", "5", "6"]) {
+      expect(analyse(bolig({ byggeår, klimasone })).tiltak.every(t => !t.anbefalt || t.tilbakebetaling <= 25)).toBe(true);
+    }
+  });
+
+  test("«Mulig med anbefalte tiltak» er samme merke som planen ender på", () => {
+    for (const oppvarming of ["direkte_el", "fjernvarme", "ved_pellets", "varmepumpe_ll"]) {
+      const a = analyser(bolig({ oppvarming }));
+      const plan = planSteg(a, a.tiltak.filter(t => t.anbefalt));
+      expect(a.merkePotensial.merke).toBe(plan[plan.length - 1].merkeEtter.merke);
+    }
+  });
+
+  test("ved dekker høyst 10 % av romoppvarmingen i energimerket", () => {
+    const litt = beregnEnergi(bolig({ oppvarming: [{ kilde: "direkte_el", andel: 0.9 }, { kilde: "ved_pellets", andel: 0.1 }] }));
+    const mye  = beregnEnergi(bolig({ oppvarming: [{ kilde: "direkte_el", andel: 0.4 }, { kilde: "ved_pellets", andel: 0.6 }] }));
+    expect(mye.kwhPerM2).toBe(litt.kwhPerM2);
+  });
+});
+
 describe("brukerflyt", () => {
-  const { render, screen, fireEvent, act } = require("@testing-library/react");
+  const { render, screen, fireEvent, act, within } = require("@testing-library/react");
 
   test("energimerket vises før tiltakslisten etter siste spørsmål (gratismodus)", () => {
     jest.useFakeTimers();
@@ -169,12 +267,21 @@ describe("brukerflyt", () => {
     klikk("120–180 m²");
     klikk("Oslo / Innlandet");
     klikk("Panelovner");
+    expect(screen.getByText("Har du vannbåren varme?")).toBeInTheDocument();
+    klikk("Vet ikke");
     klikk("Bekreft valg");
     klikk("2-lags isolerglass");
     klikk("Hopp over og generer rapport");
     expect(screen.getByRole("heading", { name: /Merke [A-G]/ })).toBeInTheDocument();
     expect(screen.getByText(/Se tiltakene som lønner seg/)).toBeInTheDocument();
     expect(screen.queryByText("Juster tiltakene i planen")).toBeNull();
+    // Norgespris regner alt på nytt uten å forlate resultatet
+    expect(screen.getByText(/Vi regner med 1,30 kr per kWh/)).toBeInTheDocument();
+    const norgespris = screen.getByRole("group", { name: "Har du Norgespris på strøm?" });
+    fireEvent.click(within(norgespris).getByRole("button", { name: "Ja" }));
+    expect(screen.getByText(/Vi regner med 0,92 kr per kWh/)).toBeInTheDocument();
+    expect(screen.queryByText(/Ville du betalt/)).toBeNull();
+    expect(screen.getByText("Var dette nyttig for deg?")).toBeInTheDocument();
     klikk("Se tiltakene som lønner seg");
     expect(screen.getByRole("heading", { name: /Din plan fra [A-G] til [A-G]/ })).toBeInTheDocument();
     expect(screen.getByText("Juster tiltakene i planen")).toBeInTheDocument();
