@@ -2055,7 +2055,7 @@ function ChatbotInnhold() {
 const MODAL_INNHOLD = {
   personvern: {
     tittel: "Personvernerklæring",
-    tekst: `BoligEffekt er et privat prosjekt, ikke et registrert firma. Spørsmål om personvern sendes til kontakt@boligeffekt.no.
+    tekst: `BoligEffekt drives av Andris Løken Helle, som er ansvarlig for opplysningene. Kontakt: kontakt@boligeffekt.no.
 
 Når du bruker kalkulatoren: Svarene dine regnes ut i nettleseren din. Vi spør om postnummer for å finne strømpris og klima, og ikke om adressen.
 
