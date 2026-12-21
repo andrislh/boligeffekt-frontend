@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { track } from "@vercel/analytics";
+import { finnSted } from "./postnummer";
 
 const BACKEND = process.env.REACT_APP_BACKEND_URL || "http://localhost:4000";
 const PAKKE = { navn: "Komplett rapport", pris: 399, beløp: 39900 };
@@ -8,7 +9,15 @@ const ENOVA_MAKS_PER_BOLIG = 100000;
 // KI-chat og KI-nyheter vises bare når REACT_APP_AI_ENABLED=true.
 // Skrudd av som standard fordi backend svarte HTTP 500 i produksjon (des. 2026).
 const AI_ENABLED = process.env.REACT_APP_AI_ENABLED === "true";
-const kr = n => `${Math.round(n).toLocaleString("nb-NO")} kr`;
+// Kroner er anslag, så vi viser dem i hele hundre. Summer regnes av de avrundede tallene,
+// slik at leseren kan legge dem sammen selv. Backend bruker samme avrunding.
+const avrund = n => Math.round((n || 0) / 100) * 100;
+const tall = n => n.toLocaleString("nb-NO");
+const kr = n => (n > 0 && n < 50 ? "under 100 kr" : `${tall(avrund(n))} kr`);
+// Prisspenn er grovere anslag: hele tusen, og hele fem tusen fra 100 000 kr
+const avrundSpenn = n => { const trinn = n >= 100000 ? 5000 : 1000; return Math.round(n / trinn) * trinn; };
+const krSpenn = (min, maks) => `${tall(avrundSpenn(min))}–${tall(avrundSpenn(maks))} kr`;
+const årTekst = år => (år > 30 ? "over 30 år" : år < 1 ? "under 1 år" : `${år} år`);
 
 // ─────────────────────────────────────────────
 // BEREGNINGSDATA
@@ -21,14 +30,6 @@ const BYGGEÅR_DATA = [
   { fra: 1998, til: 2007, label: "1998–2007",          u_vegg: 0.22, u_tak: 0.15, u_gulv: 0.18, u_vindu: 1.60, lufttetthet: 2.0 },
   { fra: 2008, til: 2017, label: "2008–2017 (TEK10)",  u_vegg: 0.18, u_tak: 0.13, u_gulv: 0.15, u_vindu: 1.40, lufttetthet: 1.5 },
   { fra: 2018, til: 9999, label: "Etter 2017 (TEK17)", u_vegg: 0.15, u_tak: 0.10, u_gulv: 0.10, u_vindu: 1.20, lufttetthet: 0.6 },
-];
-const KLIMASONER = [
-  { id: "1", label: "Sørvestlandet (Stavanger, Bergen)", HDD: 3000, korreksjon: 0.85 },
-  { id: "2", label: "Sørlandet / Østlandet lavland",     HDD: 3500, korreksjon: 0.92 },
-  { id: "3", label: "Oslo / Innlandet",                  HDD: 4000, korreksjon: 1.00 },
-  { id: "4", label: "Trøndelag / Vestlandet nord",       HDD: 4500, korreksjon: 1.10 },
-  { id: "5", label: "Nord-Norge",                        HDD: 5500, korreksjon: 1.30 },
-  { id: "6", label: "Fjellområder i Sør-Norge",          HDD: 5500, korreksjon: 1.30 },
 ];
 // faktor = andel av klimaskjermen som er eksponert (leiligheter/rekkehus deler
 // vegger/tak/gulv med naboer) – brukes på transmisjonstapet
@@ -53,20 +54,25 @@ const OPPVARMING_DATA = {
 // Strømpris per kWh som faktisk endrer seg med forbruket: kraft + energiledd i nettleien,
 // inkl. elavgift og mva. Fastleddet i nettleien er IKKE med, for det sparer man ikke på.
 //
-// KRAFT_SNITT: spotpris uten mva, snitt av månedene jan. 2025–nov. 2026, etter strømstøtte
-// (staten dekker 90 % over 79 øre i 2027). Kilde: ENTSO-E via sparehjelp.no/strompris-indeks,
-// hentet 21.12.2026. Sone → prisområde: 1 = NO2/NO5, 2 = NO1/NO2, 3 = NO1, 4 = NO3, 5 = NO4,
-// 6 = NO1/NO3/NO5.
-const KRAFT_SNITT = { 1: 0.73, 2: 0.77, 3: 0.75, 4: 0.51, 5: 0.23, 6: 0.64 };
+// KRAFT_SNITT: spotpris uten mva per strømområde, snitt av månedene jan. 2025–nov. 2026.
+// støttet = etter strømstøtte (staten dekker 90 % over 79 øre i 2027). Hytter får ikke strømstøtte.
+// Kilde: ENTSO-E via sparehjelp.no/strompris-indeks, hentet 21.12.2026.
+const KRAFT_SNITT = {
+  NO1: { støttet: 0.75, full: 0.97 },
+  NO2: { støttet: 0.79, full: 1.03 },
+  NO3: { støttet: 0.51, full: 0.60 },
+  NO4: { støttet: 0.23, full: 0.23 },
+  NO5: { støttet: 0.68, full: 0.89 },
+};
 // Norgespris 2027 uten mva (40 øre i 2026). Gjelder inntil 5 000 kWh i måneden (hytte 1 000).
 const NORGESPRIS = 0.45;
-// Energiledd inkl. elavgift og mva, typisk nivå des. 2026 (Elvia 35, BKK 35, Lnett 37, Tensio 33–39,
-// Glitre 40, Arva 27 øre). Kilde: pristavla.no/strom/nettleie. Nord-Norge har ikke mva på strøm.
-const NETTLEIE = { sør: 0.36, nord: 0.27 };
-export function strømprisFor(klimasone, norgespris = false) {
-  const nord = String(klimasone) === "5";
-  const kraft = norgespris ? NORGESPRIS : (KRAFT_SNITT[klimasone] ?? KRAFT_SNITT[3]);
-  return Math.round((kraft * (nord ? 1 : 1.25) + (nord ? NETTLEIE.nord : NETTLEIE.sør)) * 100) / 100;
+// Energiledd inkl. avgifter, typisk nivå des. 2026 (Elvia 35, BKK 35, Lnett 37, Tensio 33–39,
+// Glitre 40, Arva 27 øre, og 20 øre i tiltakssonen). Kilde: pristavla.no/strom/nettleie.
+const NETTLEIE = { vanlig: 0.36, utenMva: 0.27, tiltakssonen: 0.20 };
+export function strømprisFor(sted, norgespris = false, hytte = false) {
+  const kraft = norgespris ? NORGESPRIS : KRAFT_SNITT[sted.område][hytte ? "full" : "støttet"];
+  const nettleie = sted.utenElavgift ? NETTLEIE.tiltakssonen : sted.utenMva ? NETTLEIE.utenMva : NETTLEIE.vanlig;
+  return Math.round((kraft * (sted.utenMva ? 1 : 1.25) + nettleie) * 100) / 100;
 }
 // Andre energikilder, kr per kWh levert energi. Anslag, ikke kontrollert mot ny kilde i des. 2026.
 const ENERGIKOST = { fjernvarme: 1.10, ved_pellets: 0.85, olje_gass: 1.20, biokjel: 0.85 };
@@ -206,9 +212,10 @@ const SYSTEMFAKTOR = {
 };
 
 export function beregnEnergi(input) {
-  const { areal, byggeår, oppvarming, boligtype, klimasone, isolering_nivå, vinduer_type, antall_etasjer, norgespris } = input;
+  const { areal, byggeår, oppvarming, boligtype, postnummer, isolering_nivå, vinduer_type, antall_etasjer, norgespris } = input;
   const bygData = BYGGEÅR_DATA.find(b => byggeår >= b.fra && byggeår <= b.til) || BYGGEÅR_DATA[0];
-  const klima   = KLIMASONER.find(k => k.id === klimasone) || KLIMASONER[2];
+  const sted    = finnSted(postnummer) || finnSted("0150"); // Oslo hvis postnummer mangler
+  const klima   = { ...sted, label: `${sted.postnummer} ${sted.kommune}` };
   const bolig   = BOLIGTYPER.find(b => b.id === boligtype) || BOLIGTYPER[2];
 
   // ── Oppvarmingssystem: systemfaktor = levert energi per kWh netto behov ──
@@ -232,7 +239,7 @@ export function beregnEnergi(input) {
         ikon: OPPVARMING_DATA[kilder[0].kilde]?.ikon || "🏠" };
   // Pris per kWh levert energi. SYSTEMFAKTOR har allerede trukket fra varmepumpens gevinst,
   // så strømmen skal ha full pris. Lys, utstyr og vifter går alltid på strøm.
-  const strømpris    = strømprisFor(klima.id, norgespris);
+  const strømpris    = strømprisFor(sted, norgespris, bolig.id === "hytte");
   const vannkilde    = k => (["fjernvarme", "biokjel"].includes(k) ? energipris(k, strømpris) : strømpris);
   const weightedCost = snitt(k => faktor(k, "romoppv") * energipris(k, strømpris)) / fRom;
   const vannpris     = snitt(k => faktor(k, "tappevann") * vannkilde(k)) / fVann;
@@ -286,7 +293,7 @@ export function beregnEnergi(input) {
   };
 
   // KARAKTER: vektet levert energi med normert klima (Oslo), slik at boliger i hele
-  // landet kan sammenlignes. Klimasonen påvirker bare forbruk og kostnad.
+  // landet kan sammenlignes. Stedet påvirker bare forbruk og kostnad.
   const oppvLevert  = nettoNå * gRom;
   const fastLevert  = TAPPEVANN * gVann + FAST_EL + vifter;
   const Q_levert    = Math.round(oppvLevert + fastLevert);
@@ -305,6 +312,8 @@ export function beregnEnergi(input) {
            oppvLevertPerM2: Math.round(oppvLevert), fastLevertPerM2: Math.round(fastLevert),
            merke: merkeObj, kategori, bygData, klima, bolig, oppvData,
            u_vegg, u_tak, u_vindu, lufttetthet, weightedCost, strømpris, norgespris: !!norgespris, fRom, gRom,
+           varmetap: { vegg: u_vegg * A_vegg * bolig.faktor, vindu: u_vindu * A_vindu * bolig.faktor, tak: u_tak * fotavtrykk * bolig.faktor,
+                       gulv: bygData.u_gulv * fotavtrykk * bolig.faktor, kuldebro: kuldebro(byggeår) * areal * bolig.faktor, luft: Hv }, // W/K
            sparing, geometri: { areal, A_tak: fotavtrykk, A_vegg: A_vegg * Math.min(bolig.faktor, 1), A_vindu },
            strømkostnad };
 }
@@ -369,13 +378,13 @@ export function beregnTiltak(resultat, input) {
     // ── Besparelse ──
     // kWh_pct er andel av OPPVARMINGSBEHOVET (ikke totalforbruket) tiltaket sparer.
     // kr_pct er samme andel i kroner. De er ulike når en varmepumpe bytter energikilde.
-    // Solceller: halvparten brukes selv til full strømpris, resten selges til kraftpris uten mva (antakelse).
+    // Solceller: halvparten brukes selv til full strømpris, resten selges til spotpris uten mva (antakelse).
     const vpEffekt = varmepumpeEffekt(t.id, resultat);
     const kWh_pct  = vpEffekt ? vpEffekt.kWh_pct : resultat.sparing[t.id] ?? t.kWh_pct ?? 0;
     const merke_pct = vpEffekt ? vpEffekt.merke_pct : kWh_pct;
     const oppvKostnad = (resultat.oppvarmingKwh || 0) * resultat.weightedCost;
     const besparelse_kr = t.id === "solceller"
-      ? Math.round(SOL_KWH * (0.5 * resultat.strømpris + 0.5 * (KRAFT_SNITT[resultat.klima.id] ?? KRAFT_SNITT[3])))
+      ? Math.round(SOL_KWH * (0.5 * resultat.strømpris + 0.5 * KRAFT_SNITT[resultat.klima.område].full))
       : vpEffekt ? vpEffekt.besparelse_kr
       : Math.round(oppvKostnad * kWh_pct);
     const kr_pct = t.id === "solceller" || !oppvKostnad ? 0 : besparelse_kr / oppvKostnad;
@@ -458,11 +467,27 @@ export function planSteg(resultat, valgTiltak) {
   });
 }
 
+// Samlet kostnad, støtte og besparelse for planen, regnet av de samme avrundede tallene som vises per steg.
+// Enova gir maks 100 000 kr per bolig (2025–2028).
+export function planSum(steg) {
+  const legg = felt => steg.reduce((s, t) => s + avrund(t[felt]), 0);
+  const kostnad = legg("kostnad_snitt");
+  const støtte = Math.min(legg("støtte_snitt"), ENOVA_MAKS_PER_BOLIG);
+  const besparelse = legg("besparelse_kr");
+  return { kostnad, støtte, besparelse, år: besparelse > 0 ? Math.round((kostnad - støtte) / besparelse) : null };
+}
+
 // Hele analysen: resultat, tiltak og merket boligen får med de anbefalte tiltakene
 export function analyser(input) {
   const r = beregnEnergi(input);
-  const tiltak = beregnTiltak(r, input);
-  const plan = planSteg(r, tiltak.filter(t => t.anbefalt));
+  let tiltak = beregnTiltak(r, input);
+  let plan = planSteg(r, tiltak.filter(t => t.anbefalt));
+  // Et tiltak kan lønne seg alene, men ikke etter tiltakene før det i planen
+  const lønnsomme = plan.filter(t => t.tilbakebetaling <= MAKS_ÅR_ANBEFALT).map(t => t.id);
+  if (lønnsomme.length < plan.length) {
+    tiltak = tiltak.map(t => ({ ...t, anbefalt: lønnsomme.includes(t.id) }));
+    plan = planSteg(r, tiltak.filter(t => t.anbefalt));
+  }
   return { ...r, tiltak, merkePotensial: plan.length ? plan[plan.length - 1].merkeEtter : r.merke };
 }
 
@@ -489,7 +514,7 @@ function NorgesprisValg({ resultat, onVelg }) {
       <div style={{fontSize:"0.78rem",color:C.muted,marginTop:8,lineHeight:1.5}}>
         Vi regner med {pris} kr per kWh, med nettleie og avgifter. {resultat.norgespris
           ? "Det er Norgespris for 2027, og tallene over er regnet på nytt."
-          : "Det er snittet for området ditt de siste to årene, etter strømstøtte."} Fastleddet i nettleien kommer i tillegg.
+          : `Det er snittet i området ditt siden januar 2025${resultat.bolig.id === "hytte" ? ". Hytter får ikke strømstøtte" : ", etter strømstøtte"}.`} Fastleddet i nettleien kommer i tillegg.
       </div>
     </div>
   );
@@ -500,18 +525,35 @@ function PlanStegForSteg({ resultat, valgTiltak }) {
   if (steg.length === 0) return (
     <div style={S.card}>
       <div style={S.h2}>Din plan</div>
-      <div style={S.sub}>Velg minst ett tiltak under, så setter vi dem opp i riktig rekkefølge.</div>
+      <div style={S.sub}>{resultat.tiltak.some(t => t.anbefalt)
+        ? "Velg minst ett tiltak under «Endre planen», så setter vi dem opp i riktig rekkefølge."
+        : `Vi fant ingen tiltak som betaler seg innen ${MAKS_ÅR_ANBEFALT} år for denne boligen. Du kan likevel velge selv under «Endre planen».`}</div>
     </div>
   );
   const sluttMerke = steg[steg.length - 1].merkeEtter;
+  const sum = planSum(steg);
   const kolonner = [{ etikett: "I dag", m: resultat.merke }, ...steg.map((t, i) => ({ etikett: `Etter steg ${i + 1}`, m: t.merkeEtter }))];
   return (
     <div style={S.card}>
-      <div style={S.tag}>Steg 2 av 3</div>
-      <h2 style={{...S.h1,fontSize:"clamp(1.4rem,4vw,1.9rem)",marginBottom:8}}>
-        Din plan fra {resultat.merke.merke} til {sluttMerke.merke}, i {steg.length} steg
+      <div style={S.tag}>Steg 2 av 2</div>
+      <h2 style={{...S.h1,fontSize:"clamp(1.4rem,4vw,1.9rem)",marginBottom:14}}>
+        {sluttMerke.merke === resultat.merke.merke
+          ? `Din plan i ${steg.length} steg`
+          : `Din plan fra ${resultat.merke.merke} til ${sluttMerke.merke}, i ${steg.length} steg`}
       </h2>
-      <p style={{...S.sub,margin:"0 0 20px"}}>Rekkefølgen starter med det som betaler seg raskest. Du kan ta ett steg om gangen.</p>
+      <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(110px,1fr))",gap:14,background:C.navy,borderRadius:14,padding:18,margin:"0 0 20px",fontVariantNumeric:"tabular-nums"}}>
+        {[
+          ["Koster", `ca. ${kr(sum.kostnad)}`],
+          ["Enova-støtte", sum.støtte > 0 ? `ca. ${kr(sum.støtte)}` : "Ingen for disse"],
+          ["Sparer", `ca. ${kr(sum.besparelse)}/år`],
+          ["Betaler seg på", sum.år === null ? "–" : årTekst(sum.år)],
+        ].map(([navn, verdi]) => (
+          <div key={navn}>
+            <dt style={{fontSize:"0.8rem",color:"rgba(255,255,255,0.78)",marginBottom:2}}>{navn}</dt>
+            <dd style={{margin:0,fontSize:"1.08rem",fontWeight:500,color:C.white}}>{verdi}</dd>
+          </div>
+        ))}
+      </dl>
       <div role="img" aria-label={`Energimerket går fra ${resultat.merke.merke} til ${sluttMerke.merke}`}
         style={{display:"grid",gridTemplateColumns:`repeat(${kolonner.length},minmax(0,1fr))`,gap:6,marginBottom:20}}>
         {kolonner.map(k => (
@@ -534,11 +576,11 @@ function PlanStegForSteg({ resultat, valgTiltak }) {
                   <span style={{fontWeight:500,color:C.navyDark}}>{t.navn}</span>
                   <span style={{fontSize:"0.84rem",color:nyttMerke ? C.green : C.muted}}>{nyttMerke ? `Gir merke ${t.merkeEtter.merke}` : `Fortsatt ${t.merkeEtter.merke}`}</span>
                 </div>
-                <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(110px,1fr))",gap:"6px 12px",margin:"10px 0 0",fontSize:"0.84rem",fontVariantNumeric:"tabular-nums"}}>
+                <dl style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(95px,1fr))",gap:"6px 12px",margin:"10px 0 0",fontSize:"0.84rem",fontVariantNumeric:"tabular-nums"}}>
                   <div><dt style={{color:C.muted}}>Kostnad</dt><dd style={{margin:0,fontWeight:500}}>ca. {kr(t.kostnad_snitt)}</dd></div>
                   <div><dt style={{color:C.muted}}>Enova</dt><dd style={{margin:0,fontWeight:500,color:t.støtte_snitt > 0 ? C.green : C.muted}}>{t.støtte_snitt > 0 ? `ca. ${kr(t.støtte_snitt)}` : "Ingen støtte"}</dd></div>
-                  <div><dt style={{color:C.muted}}>Sparer</dt><dd style={{margin:0,fontWeight:500}}>{kr(t.besparelse_kr)}/år</dd></div>
-                  <div><dt style={{color:C.muted}}>Betaler seg</dt><dd style={{margin:0,fontWeight:500}}>{t.tilbakebetaling > 30 ? "over 30 år" : `${t.tilbakebetaling} år`}</dd></div>
+                  <div><dt style={{color:C.muted}}>Sparer</dt><dd style={{margin:0,fontWeight:500}}>ca. {kr(t.besparelse_kr)}/år</dd></div>
+                  <div><dt style={{color:C.muted}}>Betaler seg</dt><dd style={{margin:0,fontWeight:500}}>{årTekst(t.tilbakebetaling)}</dd></div>
                 </dl>
               </div>
             </li>
@@ -546,7 +588,7 @@ function PlanStegForSteg({ resultat, valgTiltak }) {
         })}
       </ol>
       <p style={{fontSize:"0.8rem",color:C.muted,margin:"14px 0 0",lineHeight:1.5}}>
-        Merket etter hvert steg er et estimat. «Sparer» viser hva steget gir etter stegene før, så tallene kan legges sammen. Søk Enova før du bestiller arbeidet.
+        Start øverst. Du kan ta ett steg om gangen. Alle tallene er anslag.{sum.støtte > 0 && " Søk Enova før du bestiller arbeidet."}
         {steg.some(t => VARMEPUMPE[t.id]) && " Energimerket regnes ut fra hvor mye energi boligen kjøper. En varmepumpe kan derfor flytte merket mye, selv om huset ikke blir tettere."}
       </p>
     </div>
@@ -567,11 +609,10 @@ const STEG = [
     valg: [{ label:"Før 1950",verdi:1940,ikon:"🏚️"},{label:"1950–1969",verdi:1960,ikon:"🏠"},{label:"1970–1986",verdi:1978,ikon:"🏡"},{label:"1987–1996",verdi:1992,ikon:"🏘️"},{label:"1997–2007",verdi:2002,ikon:"🏡"},{label:"2008–2017",verdi:2012,ikon:"🏗️"},{label:"Etter 2017",verdi:2020,ikon:"✨"}] },
   { id: "areal",        tittel: "Hva er boligarealet?",          hint: "Oppvarmet bruksareal (BRA)",
     valg: [{label:"Under 50 m²",verdi:40,ikon:"📦"},{label:"50–80 m²",verdi:65,ikon:"🏠"},{label:"80–120 m²",verdi:100,ikon:"🏡"},{label:"120–180 m²",verdi:150,ikon:"🏘️"},{label:"180–250 m²",verdi:215,ikon:"🏰"},{label:"Over 250 m²",verdi:300,ikon:"🏯"}] },
-  { id: "klimasone",    tittel: "Hvor i Norge bor du?",          hint: "Klimasonen påvirker energibehovet betydelig",    valg: KLIMASONER.map(k => ({ label: k.label.split("(")[0].trim(), verdi: k.id, ikon: "📍" })) },
+  { id: "postnummer",   tittel: "Hvilket postnummer har boligen?", hint: "Det gir oss strømprisen og klimaet der boligen ligger. Vi ber ikke om adressen." },
   { id: "oppvarming",   tittel: "Hvordan varmer du opp boligen?", hint: "Velg opptil 3 oppvarmingskilder",              valg: OPPVARMING_VALG },
   { id: "vinduer_type", tittel: "Hva slags vinduer har du?",     hint: "Vinduer er en stor kilde til varmetap",
     valg: [{label:"Enkeltglass / eldre",verdi:"enkelt",ikon:"🥶"},{label:"2-lags isolerglass",verdi:"dobbel",ikon:"🪟"},{label:"3-lags / nye",verdi:"trippel",ikon:"✨"}] },
-  { id: "adresse", tittel: "Boligens adresse (valgfritt)", hint: "Vises på rapporten - vi henter ingen data fra adressen", tekstfelt: true },
 ];
 
 // ─────────────────────────────────────────────
@@ -810,16 +851,19 @@ function Betalingsmur({ resultat, input, onBetalt, onNullstill }) {
 }
 
 // ─────────────────────────────────────────────
-// OPPGRADERINGSFLOW (Premium – interaktiv 3-steg)
+// OPPGRADERINGSFLOW (resultat → plan)
 // ─────────────────────────────────────────────
 function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: startInput, sessionId, onNullstill }) {
   const [input, setInput]       = useState(startInput);
   const [resultat, setResultat] = useState(startResultat);
-  // Steg 0 = resultat (energimerket), 1 = tiltaksvalg, 2 = sammenligning, 3 = sendt
+  // Steg 0 = resultat (energimerket), 1 = planen med de to siste valgene
   const [steg, setSteg]     = useState(0);
   const [valgte, setValgte] = useState(
     () => new Set(resultat.tiltak.filter(t => t.anbefalt).map(t => t.id))
   );
+  const [visAlle, setVisAlle]       = useState(false); // «Endre planen»
+  const [skjema, setSkjema]         = useState(null);  // null | "tilbud" | "rapport"
+  const [rapportSendt, setRapportSendt] = useState(false);
   const [sender, setSender]         = useState(false);
   const [feil, setFeil]             = useState("");
   const [leadNavn, setLeadNavn]     = useState("");
@@ -831,40 +875,36 @@ function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: s
   const [leadFeil, setLeadFeil]     = useState("");
   const [freeEpost, setFreeEpost]   = useState("");
   const epost = epostProp || freeEpost;
+  // Knappen ligger nederst på siden, så uten dette starter neste side midt på
+  useEffect(() => { window.scrollTo(0, 0); }, [steg]);
 
   const valgTiltak  = resultat.tiltak.filter(t => valgte.has(t.id));
-  const totInv      = valgTiltak.reduce((s, t) => s + t.kostnad_snitt, 0);
-  // Enova gir maks 100 000 kr per bolig (2025–2028)
-  const totStøtte   = Math.min(valgTiltak.reduce((s, t) => s + t.støtte_snitt, 0), ENOVA_MAKS_PER_BOLIG);
-  const netto       = totInv - totStøtte;
-  // Tiltak overlapper: 15 % + 20 % sparer ikke 35 %, men 1−(0,85×0,80) = 32 %.
-  // planSteg regner derfor ut både kroner og energimerke steg for steg.
-  const plan        = planSteg(resultat, valgTiltak);
-  const totBes      = plan.reduce((s, t) => s + t.besparelse_kr, 0);
-  const breakEven   = totBes > 0 ? Math.round(netto / totBes) : "–";
-  const nyKwhPerM2  = plan.length ? plan[plan.length - 1].kwhEtter : resultat.kwhPerM2;
-  const nyMerke     = plan.length ? plan[plan.length - 1].merkeEtter : resultat.merke;
-
   // Strømprisen endrer både kostnad, besparelse og hvilke tiltak som lønner seg
   function velgNorgespris(norgespris) {
     const nyInput = { ...input, norgespris };
     const nytt = analyser(nyInput);
     setInput(nyInput);
     setResultat(nytt);
-    setValgte(new Set(nytt.tiltak.filter(t => t.anbefalt).map(t => t.id)));
+    endreValgte(new Set(nytt.tiltak.filter(t => t.anbefalt).map(t => t.id)));
     track("norgespris_valgt", { norgespris });
+  }
+
+  // En rapport som alt er sendt, gjelder den gamle planen. Endres planen, kan en ny sendes.
+  function endreValgte(ny) {
+    setValgte(ny);
+    setRapportSendt(false);
   }
 
   // Et hus trenger bare én varmepumpe. Velger du en ny, fjernes den forrige,
   // ellers ville besparelsen bli talt to ganger.
   function toggleTiltak(id) {
-    setValgte(prev => {
-      const ny = new Set(prev);
-      if (ny.has(id)) { ny.delete(id); return ny; }
+    const ny = new Set(valgte);
+    if (ny.has(id)) ny.delete(id);
+    else {
       if (VARMEPUMPE[id]) Object.keys(VARMEPUMPE).forEach(vp => ny.delete(vp));
       ny.add(id);
-      return ny;
-    });
+    }
+    endreValgte(ny);
   }
 
   async function sendRapport() {
@@ -887,30 +927,44 @@ function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: s
       });
       const data = await res.json();
       if (data.feil) throw new Error(data.feil);
-      setSteg(3);
+      setRapportSendt(true);
     } catch (_) {
-      setFeil("Noe gikk galt. Prøv igjen eller kontakt support.");
+      setFeil("Vi fikk ikke sendt rapporten. Prøv igjen, eller skriv til kontakt@boligeffekt.no.");
     }
     setSender(false);
   }
 
-  const stegLabels = ["Resultat", "Tiltak", "Sammenligning"];
-  const skjermSteg2Forbehold = steg === 2 ? <Forbehold resultat={resultat}/> : null;
+  async function sendLead() {
+    if (!leadNavn.trim()) { setLeadFeil("Skriv inn navnet ditt."); return; }
+    if (leadTlf.replace(/[^0-9]/g, "").length < 8) { setLeadFeil("Skriv inn et gyldig telefonnummer (8 sifre)."); return; }
+    if (!leadSamtykke) { setLeadFeil("Kryss av for at vi kan dele opplysningene, ellers kan vi ikke hente tilbud."); return; }
+    setLeadFeil("");
+    setLeadLaster(true);
+    track("lead_requested", { grade: resultat.merke.merke });
+    try {
+      const res = await fetch(`${BACKEND}/api/lead`, {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ navn:leadNavn.trim(), telefon:leadTlf.trim(), merke:resultat.merke.merke, tiltak:valgTiltak.map(t=>t.navn), region:resultat.klima.label, tidsramme:leadTid, samtykke:leadSamtykke }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.feil) throw new Error(data.feil || `HTTP ${res.status}`);
+      setLeadSendt(true);
+    } catch(_) {
+      // Vis feilen – tidligere ble «Takk!» vist selv om leaden gikk tapt.
+      setLeadFeil("Vi fikk ikke sendt forespørselen. Prøv igjen, eller send oss en e-post på kontakt@boligeffekt.no.");
+    }
+    setLeadLaster(false);
+  }
+
+  const stegLabels = ["Resultat", "Din plan"];
 
   return (
     <div style={S.app}>
       <Header onHome={onNullstill}/>
       <div style={S.wrap}>
 
-        {input?.adresse && (
-          <div style={{textAlign:"center",fontSize:"0.78rem",color:C.muted,marginBottom:14}}>
-            <span style={{fontWeight:500,color:C.navyDark}}>{input.adresse}</span>
-          </div>
-        )}
-
         {/* Steg-indikator */}
-        {steg < 3 && (
-          <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:24,justifyContent:"center",flexWrap:"wrap"}}>
+        <div style={{display:"flex",alignItems:"center",gap:6,marginBottom:24,justifyContent:"center",flexWrap:"wrap"}}>
             {stegLabels.map((lbl, i) => (
               <React.Fragment key={lbl}>
                 <div style={{display:"flex",alignItems:"center",gap:5}}>
@@ -923,17 +977,16 @@ function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: s
                   }}>{i < steg ? "✓" : i+1}</div>
                   <span style={{fontSize:"0.76rem",fontWeight:i===steg?700:400,color:i===steg?C.navyDark:C.muted,whiteSpace:"nowrap"}}>{lbl}</span>
                 </div>
-                {i < 2 && <div style={{width:24,height:2,background:i<steg?C.green:C.border,flexShrink:0}}/>}
+                {i < stegLabels.length - 1 && <div style={{width:24,height:2,background:i<steg?C.green:C.border,flexShrink:0}}/>}
               </React.Fragment>
             ))}
-          </div>
-        )}
+        </div>
 
         {/* ── STEG 0: Resultat – energimerket først ── */}
         {steg === 0 && (
           <>
             <div className="be-in" style={{...S.card,background:`${resultat.merke.farge}14`,border:`1.5px solid ${resultat.merke.farge}35`}}>
-              <div style={S.tag}>Steg 1 av 3 · Ditt resultat</div>
+              <div style={S.tag}>Steg 1 av 2 · {resultat.klima.label}</div>
               <div className="be-merke-row" style={{display:"flex",alignItems:"center",gap:20,marginBottom:22}}>
                 <Merke m={resultat.merke} stor reveal/>
                 <div>
@@ -946,7 +999,7 @@ function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: s
               <div className="be-grid-2" style={{gap:10,marginTop:18}}>
                 <div style={{background:C.section,borderRadius:12,padding:"12px 14px"}}>
                   <div style={{fontSize:"0.75rem",color:C.muted,fontWeight:500}}>Estimert energikostnad</div>
-                  <div style={{fontSize:"1.1rem",fontWeight:500,color:C.navyDark}}>ca. {(resultat.strømkostnad||0).toLocaleString("no")} kr/år</div>
+                  <div style={{fontSize:"1.1rem",fontWeight:500,color:C.navyDark}}>ca. {kr(resultat.strømkostnad)}/år</div>
                 </div>
                 {resultat.merkePotensial && (
                   <div style={{background:C.section,borderRadius:12,padding:"12px 14px"}}>
@@ -957,225 +1010,119 @@ function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: s
               </div>
               <NorgesprisValg resultat={resultat} onVelg={velgNorgespris}/>
               <div style={{fontSize:"0.78rem",color:C.muted,marginTop:14,lineHeight:1.5}}>
-                Estimat ut fra byggeår, areal og oppvarming. Ikke en offisiell energiattest.
+                Estimat ut fra byggeår, areal og oppvarming. Ikke en offisiell energiattest.{resultat.bolig.id === "hytte" && " Kostnaden gjelder en hytte som er oppvarmet hele året. Bruker du den sjeldnere, betaler og sparer du mindre."}
               </div>
             </div>
             <button className="be-btn-p" style={{...S.btnP,marginBottom:16}} onClick={() => { track("tiltak_viewed", { grade: resultat.merke.merke }); setSteg(1); }}>
-              Se tiltakene som lønner seg →
+              Se planen din →
             </button>
             <Forbehold resultat={resultat}/>
           </>
         )}
 
-        {/* ── STEG 1: Tiltaksvalg ── */}
+        {/* ── STEG 1: Planen, og hva du vil gjøre med den ── */}
         {steg === 1 && (
           <>
             <PlanStegForSteg resultat={resultat} valgTiltak={valgTiltak}/>
-            <div style={S.card}>
-              <div style={S.h2}>Juster tiltakene i planen</div>
-              <div style={{...S.sub,marginBottom:16}}>Vi har forhåndsvalgt de mest lønnsomme tiltakene. Kryss av eller fjern for å endre planen over. Du kan velge én varmepumpe. Tallene her gjelder hvert tiltak alene. I planen over er de litt lavere, fordi tiltakene sparer noe av den samme varmen.</div>
-              <div style={{display:"flex",gap:8,marginBottom:16}}>
-                <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set(velgAlleIder(resultat.tiltak)))}>Velg alle</button>
-                <button style={{...S.btnG,fontSize:"0.78rem",padding:"6px 14px"}} onClick={() => setValgte(new Set())}>Fjern alle</button>
-              </div>
-              {resultat.tiltak.map(t => {
-                const erValgt = valgte.has(t.id);
-                return (
-                  <div key={t.id} onClick={() => toggleTiltak(t.id)} style={{
-                    display:"flex",gap:12,alignItems:"flex-start",padding:"14px 16px",
-                    borderRadius:14,marginBottom:10,cursor:"pointer",transition:"all .15s",
-                    border:`1.5px solid ${erValgt ? C.green+"60" : C.border}`,
-                    background: erValgt ? `${C.green}08` : C.white,
-                  }}>
-                    <div style={{
-                      width:22,height:22,borderRadius:6,flexShrink:0,marginTop:1,
-                      border:`2px solid ${erValgt ? C.green : "#ccc"}`,
-                      background: erValgt ? C.green : C.white,
-                      display:"flex",alignItems:"center",justifyContent:"center",
-                      color:C.white,fontSize:"0.75rem",fontWeight:500,
-                    }}>{erValgt ? "✓" : ""}</div>
-                    <div style={{flex:1}}>
-                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:6}}>
-                        <div style={{fontWeight:500,fontSize:"0.9rem",color:C.navyDark}}>{t.navn}</div>
-                        {t.anbefalt          && <span style={{background:C.green,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>Anbefalt</span>}
-                        {t.enovaMerknad && <span style={{background:"#fef3e2",color:"#b45309",borderRadius:100,padding:"2px 9px",fontSize:"0.63rem",fontWeight:500,flexShrink:0}}>Uten Enova-støtte</span>}
-                        {!t.anbefalt && !t.utenVannbåren && t.tilbakebetaling<=10 && <span style={{background:C.gold,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.65rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>Betaler seg raskt</span>}
-                      </div>
-                      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6}}>
-                        <div style={{background:C.section,borderRadius:8,padding:"7px 10px"}}>
-                          <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:500,textTransform:"none",letterSpacing:"0.04em"}}>Est. kostnad</div>
-                          <div style={{fontSize:"0.8rem",fontWeight:500,color:C.navyDark}}>{Math.round(t.kostnad_min/1000)}–{Math.round(t.kostnad_max/1000)}k kr</div>
-                        </div>
-                        <div style={{background:C.section,borderRadius:8,padding:"7px 10px"}}>
-                          <div style={{fontSize:"0.62rem",color:C.muted,fontWeight:500,textTransform:"none",letterSpacing:"0.04em"}}>Årsbesparelse</div>
-                          <div style={{fontSize:"0.8rem",fontWeight:500,color:C.green}}>~{t.besparelse_kr.toLocaleString("no")} kr</div>
-                        </div>
-                      </div>
-                      {t.merknad && <div style={{fontSize:"0.76rem",color:C.muted,marginTop:8,lineHeight:1.5}}>{t.merknad}</div>}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-            <button
-              style={{...S.btnP,background:valgte.size===0?"#bbb":`${C.navy}`,marginBottom:16}}
-              onClick={() => valgte.size > 0 && setSteg(2)}
-              disabled={valgte.size === 0}
-            >
-              Se sammenligning ({valgte.size} valgt) →
-            </button>
-            <button style={{...S.btnG,width:"100%",textAlign:"center",marginBottom:16}} onClick={() => setSteg(0)}>← Tilbake til energimerket</button>
-          </>
-        )}
 
-        {/* ── STEG 2: Kombinasjonssammenligning ── */}
-        {steg === 2 && (
-          <>
-            <div style={S.card}>
-              <div style={S.tag}>Steg 3 av 3</div>
-              <div style={S.h2}>Din kombinasjonsanalyse</div>
-              <div style={{...S.sub,marginBottom:16}}>{valgte.size} tiltak valgt</div>
-              <div style={{background:`${C.navy}`,borderRadius:14,padding:"18px",marginBottom:16}}>
-                <div className="be-grid-2" style={{gap:12,marginBottom:14}}>
-                  {[
-                    {l:"Total årsbesparelse",v:`${totBes.toLocaleString("no")} kr`,c:C.greenLight},
-                    {l:"Tilbakebetalingstid", v:`${breakEven}${typeof breakEven==="number"?" år":""}`,c:C.white},
-                    {l:"Estimert Enova-støtte",v:kr(totStøtte),c:C.greenLight},
-                    {l:"Netto kostnad",       v:kr(netto),c:"rgba(255,255,255,0.8)"},
-                  ].map(x=>(
-                    <div key={x.l}>
-                      <div style={{fontSize:"0.65rem",color:"rgba(255,255,255,0.78)",fontWeight:500,textTransform:"none",letterSpacing:"0.04em",marginBottom:3}}>{x.l}</div>
-                      <div style={{fontSize:"1.1rem",fontWeight:500,color:x.c}}>{x.v}</div>
-                    </div>
-                  ))}
+            <div style={{...S.card,padding:"18px 20px"}}>
+              <button type="button" aria-expanded={visAlle} aria-controls="alle-tiltak" onClick={() => setVisAlle(!visAlle)}
+                style={{background:"none",border:"none",padding:0,width:"100%",minHeight:44,display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,cursor:"pointer",fontFamily:"inherit",textAlign:"left"}}>
+                <span>
+                  <span style={{display:"block",fontWeight:500,fontSize:"1rem",color:C.navyDark}}>Endre planen</span>
+                  <span style={{display:"block",fontSize:"0.82rem",color:C.muted,marginTop:2}}>Se alle {resultat.tiltak.length} tiltakene{resultat.tiltak.some(t => t.støtte_snitt > 0) && ", også de som gir Enova-støtte"}</span>
+                </span>
+                <span aria-hidden="true" style={{color:C.navy,fontSize:"0.9rem",flexShrink:0}}>{visAlle ? "▲" : "▼"}</span>
+              </button>
+              {visAlle && (
+                <div id="alle-tiltak" style={{marginTop:14}}>
+                  <p style={{...S.sub,fontSize:"0.84rem",margin:"0 0 14px"}}>Kryss av for det du vil gjøre. Du kan velge én varmepumpe. Tallene gjelder hvert tiltak alene. I planen er besparelsen litt lavere, fordi tiltakene sparer noe av den samme varmen.</p>
+                  {resultat.tiltak.map(t => {
+                    const erValgt = valgte.has(t.id);
+                    return (
+                      <label key={t.id} style={{
+                        display:"flex",gap:12,alignItems:"flex-start",padding:"14px",
+                        borderRadius:14,marginBottom:10,cursor:"pointer",
+                        border:`1.5px solid ${erValgt ? C.green+"60" : C.border}`,
+                        background: erValgt ? `${C.green}08` : C.white,
+                      }}>
+                        <input type="checkbox" checked={erValgt} onChange={() => toggleTiltak(t.id)} aria-label={t.navn}
+                          style={{width:22,height:22,margin:0,flexShrink:0,accentColor:C.green}}/>
+                        <div style={{flex:1,minWidth:0}}>
+                          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,marginBottom:6}}>
+                            <span style={{fontWeight:500,fontSize:"0.92rem",color:C.navyDark}}>{t.navn}</span>
+                            {t.anbefalt && <span style={{background:C.green,color:C.white,borderRadius:100,padding:"2px 9px",fontSize:"0.7rem",fontWeight:500,whiteSpace:"nowrap",flexShrink:0}}>Anbefalt</span>}
+                          </div>
+                          <dl style={{margin:0,display:"grid",gridTemplateColumns:"auto 1fr",gap:"2px 12px",fontSize:"0.84rem",fontVariantNumeric:"tabular-nums"}}>
+                            <dt style={{color:C.muted}}>Koster</dt><dd style={{margin:0}}>{krSpenn(t.kostnad_min, t.kostnad_max)}</dd>
+                            <dt style={{color:C.muted}}>Enova</dt><dd style={{margin:0}}>{t.støtte_snitt > 0 ? `ca. ${kr(t.støtte_snitt)}` : "Ingen støtte"}</dd>
+                            <dt style={{color:C.muted}}>Sparer</dt><dd style={{margin:0}}>ca. {kr(t.besparelse_kr)}/år</dd>
+                            <dt style={{color:C.muted}}>Betaler seg</dt><dd style={{margin:0}}>{årTekst(t.tilbakebetaling)}</dd>
+                          </dl>
+                          {t.merknad && <div style={{fontSize:"0.8rem",color:C.muted,marginTop:8,lineHeight:1.5}}>{t.merknad}</div>}
+                        </div>
+                      </label>
+                    );
+                  })}
                 </div>
-                <div style={{borderTop:"1px solid rgba(255,255,255,0.15)",paddingTop:12}}>
-                  <div style={{fontSize:"0.72rem",color:"rgba(255,255,255,0.78)",marginBottom:2}}>Besparelse over 10 år</div>
-                  <div style={{fontSize:"1.3rem",fontWeight:500,color:C.greenLight}}>{(totBes*10).toLocaleString("no")} kr</div>
+              )}
+            </div>
+
+            {valgTiltak.length > 0 && (
+              <div style={S.card}>
+                <h2 style={{...S.h2,marginTop:0}}>Hva vil du gjøre nå?</h2>
+                <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(135px,1fr))",gap:10}}>
+                  {[["tilbud", "Få tilbud"], ["rapport", "Send meg rapporten"]].map(([id, tekst]) => {
+                    const åpen = skjema === id;
+                    return (
+                      <button key={id} type="button" aria-expanded={åpen} onClick={() => { setSkjema(åpen ? null : id); if (!åpen) track("sluttvalg", { valg: id }); }}
+                        style={{minHeight:52,padding:"12px 10px",borderRadius:10,cursor:"pointer",fontFamily:"inherit",fontSize:"0.95rem",fontWeight:500,
+                          border:`1.5px solid ${C.navy}`,background:åpen || (!skjema && id === "tilbud") ? C.navy : C.white,color:åpen || (!skjema && id === "tilbud") ? C.white : C.navy}}>
+                        {tekst}
+                      </button>
+                    );
+                  })}
                 </div>
-              </div>
-              {/* Energikarakter-forbedring */}
-              <div style={{background:`${C.green}10`,border:`1px solid ${C.green}30`,borderRadius:12,padding:"16px",marginBottom:16}}>
-                <div style={{fontWeight:500,fontSize:"0.82rem",color:C.navyDark,marginBottom:12}}>⚡ Estimert energikarakter etter tiltak</div>
-                <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:20}}>
-                  <div style={{textAlign:"center"}}>
-                    <div style={{fontSize:"0.68rem",color:C.muted,fontWeight:500,marginBottom:5}}>I dag</div>
-                    <div style={{width:54,height:54,borderRadius:14,background:resultat.merke.farge,color:resultat.merke.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.9rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 4px 14px ${resultat.merke.farge}55`}}>{resultat.merke.merke}</div>
-                    <div style={{fontSize:"0.67rem",color:C.muted,marginTop:5}}>{resultat.kwhPerM2} kWh/m²</div>
-                  </div>
-                  <div style={{color:C.green,fontSize:"1.8rem",fontWeight:500,lineHeight:1}}>→</div>
-                  <div style={{textAlign:"center"}}>
-                    <div style={{fontSize:"0.68rem",color:C.muted,fontWeight:500,marginBottom:5}}>Med tiltak</div>
-                    <div style={{width:54,height:54,borderRadius:14,background:nyMerke.farge,color:nyMerke.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.9rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",boxShadow:`0 4px 14px ${nyMerke.farge}55`}}>{nyMerke.merke}</div>
-                    <div style={{fontSize:"0.67rem",color:C.muted,marginTop:5}}>{nyKwhPerM2} kWh/m²</div>
-                  </div>
-                </div>
-                {nyMerke.merke !== resultat.merke.merke ? (
-                  <div style={{textAlign:"center",marginTop:10,fontSize:"0.78rem",color:C.green,fontWeight:500}}>
-                    Forbedring på {ENERGIMERKER.findIndex(e=>e.merke===resultat.merke.merke) - ENERGIMERKER.findIndex(e=>e.merke===nyMerke.merke)} energikarakter{ENERGIMERKER.findIndex(e=>e.merke===resultat.merke.merke) - ENERGIMERKER.findIndex(e=>e.merke===nyMerke.merke) > 1 ? "er" : ""}
+                <p style={{fontSize:"0.82rem",color:C.muted,margin:"10px 0 0",lineHeight:1.5}}>Begge deler er gratis. Du kan gjerne gjøre begge.</p>
+
+                {skjema === "rapport" && (rapportSendt ? (
+                  <div role="status" style={{marginTop:18}}>
+                    <div style={{fontWeight:500,color:C.navyDark,marginBottom:4}}>Rapporten er sendt</div>
+                    <div style={{fontSize:"0.88rem",color:C.muted,lineHeight:1.6}}>Den er sendt til <strong style={{fontWeight:500}}>{epost}</strong>. Finner du den ikke, så se i søppelposten.</div>
                   </div>
                 ) : (
-                  <div style={{textAlign:"center",marginTop:10,fontSize:"0.78rem",color:C.muted}}>Velg flere tiltak for å forbedre karakteren</div>
-                )}
-              </div>
+                  <form noValidate style={{marginTop:18}} onSubmit={e => { e.preventDefault(); sendRapport(); }}>
+                    {epostProp
+                      ? <p style={{...S.sub,margin:"0 0 6px"}}>Vi sender planen din som PDF til {epostProp}.</p>
+                      : <>
+                          <label style={S.lbl} htmlFor="rapport-epost">E-postadresse</label>
+                          <input id="rapport-epost" style={S.inp} type="email" autoComplete="email" placeholder="navn@epost.no" value={freeEpost} onChange={e => setFreeEpost(e.target.value)}/>
+                          <p style={{fontSize:"0.82rem",color:C.muted,margin:"8px 0 0",lineHeight:1.5}}>Du får planen som PDF, med hjelp til Enova-søknaden. Vi bruker adressen bare til å sende rapporten.</p>
+                        </>}
+                    {feil && <div role="alert" style={{color:"#B42318",fontSize:"0.86rem",marginTop:10}}>{feil}</div>}
+                    <button type="submit" className="be-btn-p" style={{...S.btnP,marginTop:14,opacity:sender?0.7:1}} disabled={sender}>{sender ? "Sender …" : "Send rapporten"}</button>
+                  </form>
+                ))}
 
-              <EpbdStatus dagensMerke={resultat.merke.merke} nyttMerke={nyMerke.merke}/>
-
-              <EnovaBenchmark byggeår={input?.byggeår} dittMerke={resultat.merke.merke}/>
-
-              <div style={{fontWeight:500,fontSize:"0.82rem",color:C.navyDark,marginBottom:4}}>Enova-støtte per tiltak</div>
-              <div style={{fontSize:"0.75rem",color:C.muted,marginBottom:10}}>Estimert som 25 % av typisk kostnad, begrenset av Enovas makssats per tiltak og 100 000 kr per bolig.</div>
-              {plan.map(t => (
-                <div key={t.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 0",borderBottom:`1px solid ${C.section}`}}>
-                  <div>
-                    <div style={{fontWeight:500,fontSize:"0.85rem",color:C.navyDark}}>{t.navn}</div>
-                    <div style={{fontSize:"0.74rem",color:C.muted}}>~{t.besparelse_kr.toLocaleString("no")} kr/år · {t.tilbakebetaling<=30?`${t.tilbakebetaling} år tilbakebetaling`:"Lang sikt"}</div>
+                {skjema === "tilbud" && (leadSendt ? (
+                  <div role="status" style={{marginTop:18}}>
+                    <div style={{fontWeight:500,color:C.navyDark,marginBottom:4}}>Takk, vi har fått forespørselen</div>
+                    <div style={{fontSize:"0.88rem",color:C.muted,lineHeight:1.6}}>Vi tar kontakt så snart vi har en leverandør som passer i {resultat.klima.kommune}.</div>
                   </div>
-                  <div style={{textAlign:"right",flexShrink:0}}>
-                    {t.støtte_snitt > 0 ? (
-                      <>
-                        <div style={{fontSize:"0.67rem",color:C.muted}}>Enova, ca.</div>
-                        <div style={{fontWeight:500,color:C.green,fontSize:"0.9rem"}}>{kr(t.støtte_snitt)}</div>
-                      </>
-                    ) : (
-                      <div style={{fontSize:"0.72rem",color:C.muted}}>Ingen Enova-støtte</div>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-            {FREE_MODE && !epostProp && (
-              <div style={{...S.card,background:`${C.green}08`,border:`1.5px solid ${C.green}35`,marginBottom:12}}>
-                <label style={S.lbl}>E-postadresse <span style={{color:C.muted,fontWeight:400}}>(rapport sendes hit som PDF)</span></label>
-                <input
-                  style={S.inp}
-                  type="email"
-                  placeholder="navn@epost.no"
-                  value={freeEpost}
-                  onChange={e => setFreeEpost(e.target.value)}
-                />
-              </div>
-            )}
-            {feil && <div style={{background:"#fff0f0",border:"1px solid #fcc",borderRadius:10,padding:"12px 14px",fontSize:"0.83rem",color:"#c53030",marginBottom:12}}>{feil}</div>}
-            <button
-              style={{...S.btnP,background:sender?"#aaa":`${C.green}`,boxShadow:`0 6px 20px ${C.green}44`,marginBottom:10,opacity:sender?0.7:1}}
-              onClick={sendRapport}
-              disabled={sender}
-            >
-              {sender ? "Genererer rapport…" : (epost ? `Generer og send rapport til ${epost} →` : "Generer og send rapport →")}
-            </button>
-            <button style={{...S.btnG,width:"100%",textAlign:"center"}} onClick={() => setSteg(1)}>← Endre valg</button>
-          </>
-        )}
-
-        {/* ── STEG 3: Bekreftelse + Håndverker CTA ── */}
-        {steg === 3 && (
-          <>
-            <div style={S.card}>
-              <div style={{textAlign:"center",padding:"20px 16px"}}>
-                                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.4rem",color:C.navyDark,marginBottom:8}}>Rapporten er sendt!</div>
-                <div style={{fontSize:"0.88rem",color:C.muted,lineHeight:1.7,marginBottom:20}}>
-                  Din Oppgraderingsplan med {valgte.size} tiltak er sendt til <strong>{epost}</strong>.<br/>
-                  Sjekk innboksen din – rapporten er klar til bruk.
-                </div>
-                <ul style={{listStyle:"none",margin:"0 0 20px",padding:0,display:"grid",gap:8,textAlign:"left"}}>
-                  {["Rapporten har en egen side med det du trenger til Enova-søknaden","Søk Enova før du bestiller håndverker. Fakturaene må være datert etter svaret fra Enova"].map(x=>(
-                    <li key={x} style={{padding:"10px 13px",background:C.section,borderRadius:10,fontSize:"0.86rem",color:C.navyDark}}>{x}</li>
-                  ))}
-                </ul>
-                <button onClick={onNullstill} style={S.btnG}>Analyser en annen bolig →</button>
-              </div>
-            </div>
-
-            {/* Håndverker CTA */}
-            <div style={{...S.card,border:`1.5px solid ${C.green}40`}}>
-              {leadSendt ? (
-                <div style={{textAlign:"center",padding:"16px 0"}}>
-                  <div style={{fontSize:"2rem",marginBottom:8}}>🙌</div>
-                  <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>Takk!</div>
-                  <div style={{fontSize:"0.85rem",color:C.muted,lineHeight:1.6}}>Vi har notert interessen din og tar kontakt så snart vi har en passende leverandør for tiltakene dine i ditt område.</div>
-                </div>
-              ) : (
-                <>
-                  <div style={{display:"flex",alignItems:"flex-start",gap:14,marginBottom:16}}>
-                    <div style={{fontSize:"1.8rem",flexShrink:0}}>🔨</div>
+                ) : (
+                  <form noValidate style={{marginTop:18,display:"grid",gap:12}} onSubmit={e => { e.preventDefault(); sendLead(); }}>
+                    <p style={{fontSize:"0.88rem",color:C.muted,margin:0,lineHeight:1.55}}>Vi ser etter en leverandør i {resultat.klima.kommune} og tar kontakt når vi har en som passer. Det er uforpliktende.</p>
                     <div>
-                      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:4}}>Få uforpliktende tilbud på tiltakene</div>
-                      <div style={{fontSize:"0.82rem",color:C.muted,lineHeight:1.55}}>Meld interesse, så kobler vi deg med en kvalifisert leverandør for de valgte tiltakene når vi har en passende i ditt område – gratis og uforpliktende.</div>
-                    </div>
-                  </div>
-                  <div style={{display:"grid",gap:10,marginBottom:12}}>
-                    <div>
-                      <label style={S.lbl}>Navn</label>
-                      <input style={S.inp} type="text" placeholder="Ola Nordmann" value={leadNavn} onChange={e=>setLeadNavn(e.target.value)}/>
+                      <label style={S.lbl} htmlFor="lead-navn">Navn</label>
+                      <input id="lead-navn" style={S.inp} type="text" autoComplete="name" value={leadNavn} onChange={e=>setLeadNavn(e.target.value)}/>
                     </div>
                     <div>
-                      <label style={S.lbl}>Telefonnummer</label>
-                      <input style={S.inp} type="tel" placeholder="400 00 000" value={leadTlf} onChange={e=>setLeadTlf(e.target.value)}/>
+                      <label style={S.lbl} htmlFor="lead-tlf">Telefonnummer</label>
+                      <input id="lead-tlf" style={S.inp} type="tel" autoComplete="tel" value={leadTlf} onChange={e=>setLeadTlf(e.target.value)}/>
                     </div>
                     <div>
-                      <label style={S.lbl}>Når planlegger du å gjennomføre?</label>
-                      <select style={S.sel} value={leadTid} onChange={e=>setLeadTid(e.target.value)}>
+                      <label style={S.lbl} htmlFor="lead-tid">Når vil du gjøre det? <span style={{color:C.muted,fontWeight:400}}>(valgfritt)</span></label>
+                      <select id="lead-tid" style={S.sel} value={leadTid} onChange={e=>setLeadTid(e.target.value)}>
                         <option value="">Velg …</option>
                         <option value="snarest">Snarest mulig</option>
                         <option value="0-3">Innen 3 måneder</option>
@@ -1183,212 +1130,28 @@ function OppgraderingsFlow({ resultat: startResultat, epost: epostProp, input: s
                         <option value="orientering">Bare orientering foreløpig</option>
                       </select>
                     </div>
-                  </div>
-                  <label style={{display:"flex",alignItems:"flex-start",gap:9,marginBottom:12,cursor:"pointer"}}>
-                    <input type="checkbox" checked={leadSamtykke} onChange={e=>setLeadSamtykke(e.target.checked)} style={{marginTop:3,flexShrink:0,width:16,height:16}} aria-label="Samtykke til deling med leverandører"/>
-                    <span style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.5}}>Jeg samtykker til at BoligEffekt deler navn og telefonnummer med en kvalifisert leverandør for de valgte tiltakene, slik at de kan kontakte meg med tilbud.</span>
-                  </label>
-                  <button
-                    style={{...S.btnP,background:`${C.green}`,boxShadow:`0 6px 20px ${C.green}44`,opacity:(leadLaster||!leadSamtykke)?0.6:1}}
-                    disabled={leadLaster || !leadSamtykke}
-                    onClick={async () => {
-                      if (!leadNavn.trim()) { setLeadFeil("Skriv inn navnet ditt."); return; }
-                      if (leadTlf.replace(/[^0-9]/g, "").length < 8) { setLeadFeil("Skriv inn et gyldig telefonnummer (8 sifre)."); return; }
-                      if (!leadSamtykke) return;
-                      setLeadFeil("");
-                      setLeadLaster(true);
-                      track("lead_requested", { grade: resultat.merke.merke });
-                      const region = (input?.adresse || "").trim() || (KLIMASONER.find(k=>k.id===input?.klimasone)?.label) || "";
-                      try {
-                        const res = await fetch(`${BACKEND}/api/lead`, {
-                          method:"POST", headers:{"Content-Type":"application/json"},
-                          body: JSON.stringify({ navn:leadNavn.trim(), telefon:leadTlf.trim(), epost, merke:resultat.merke.merke, tiltak:valgTiltak.map(t=>t.navn), region, tidsramme:leadTid, samtykke:leadSamtykke }),
-                        });
-                        const data = await res.json().catch(() => ({}));
-                        if (!res.ok || data.feil) throw new Error(data.feil || `HTTP ${res.status}`);
-                        setLeadSendt(true);
-                      } catch(_) {
-                        // Vis feilen – tidligere ble «Takk!» vist selv om leaden gikk tapt.
-                        setLeadFeil("Vi fikk ikke sendt forespørselen. Prøv igjen, eller send oss en e-post på kontakt@boligeffekt.no.");
-                      }
-                      setLeadLaster(false);
-                    }}
-                  >
-                    {leadLaster ? "Sender…" : "Ja, kontakt meg →"}
-                  </button>
-                  {leadFeil && <div role="alert" style={{color:"#B42318",fontSize:"0.8rem",marginTop:8}}>{leadFeil}</div>}
-                  <div style={{fontSize:"0.68rem",color:C.muted,marginTop:8,textAlign:"center"}}>Gratis og uforpliktende. Du kan trekke samtykket når som helst.</div>
-                </>
-              )}
+                    <label style={{display:"flex",alignItems:"flex-start",gap:10,cursor:"pointer"}}>
+                      <input type="checkbox" checked={leadSamtykke} onChange={e=>setLeadSamtykke(e.target.checked)} style={{marginTop:2,flexShrink:0,width:20,height:20,accentColor:C.navy}}/>
+                      <span style={{fontSize:"0.84rem",color:C.navyDark,lineHeight:1.5}}>BoligEffekt kan dele navnet, telefonnummeret og postnummeret mitt ({resultat.klima.label}), energimerket, tiltakene i planen og når jeg vil gjøre det, med en leverandør som kan gi meg tilbud.</span>
+                    </label>
+                    {leadFeil && <div role="alert" style={{color:"#B42318",fontSize:"0.86rem"}}>{leadFeil}</div>}
+                    <button type="submit" className="be-btn-p" style={{...S.btnP,marginTop:0,opacity:leadLaster?0.7:1}} disabled={leadLaster}>{leadLaster ? "Sender …" : "Be om tilbud"}</button>
+                    <div style={{fontSize:"0.8rem",color:C.muted,textAlign:"center"}}>Du kan trekke samtykket når som helst på kontakt@boligeffekt.no.</div>
+                  </form>
+                ))}
+              </div>
+            )}
+
+            <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(135px,1fr))",gap:10,marginBottom:16}}>
+              <button type="button" style={{...S.btnG,minHeight:44}} onClick={() => setSteg(0)}>← Tilbake til merket</button>
+              <button type="button" style={{...S.btnG,minHeight:44}} onClick={onNullstill}>Ny bolig</button>
             </div>
+            <Forbehold resultat={resultat}/>
+            {FREE_MODE && <FeedbackBoks merke={resultat?.merke?.merke}/>}
           </>
         )}
 
-        {skjermSteg2Forbehold}
-
-        {FREE_MODE && <FeedbackBoks merke={resultat?.merke?.merke}/>}
-
       </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────
-// EPBD-STATUS (endelig vedtatt EPBD 2024/1275 – bestandsmål for boliger)
-// ─────────────────────────────────────────────
-// EPBD 2024/1275 er EU-direktiv. Tallene under er forventede krav -
-// norsk implementering er ikke endelig vedtatt. Vi viser dette som
-// risiko-/mulighet-bilde, IKKE som gjeldende lov.
-function EpbdStatus({ dagensMerke, nyttMerke }) {
-  const idx = m => ENERGIMERKER.findIndex(e => e.merke === m);
-  const dagensIdx = idx(dagensMerke);
-  const nyttIdx   = idx(nyttMerke);
-  const forbedrer = nyttIdx < dagensIdx;
-
-  // Endelig vedtatt EPBD (2024/1275) for BOLIGER: nasjonale bestandsmål, ikke
-  // individuelle merkekrav. Snittforbruket i boligmassen skal ned 16 % innen
-  // 2030 og 20–22 % innen 2035, og minst 55 % av kuttet skal komme fra de 43 %
-  // dårligste byggene. I praksis: F/G-boliger prioriteres for krav og virkemidler.
-  const utsatt   = dagensIdx >= idx("F");
-  const middels  = dagensIdx === idx("D") || dagensIdx === idx("E");
-
-  const status = utsatt
-    ? { tekst: "Trolig prioritert for krav", farge: C.gold }
-    : middels
-    ? { tekst: "Kan bli berørt på sikt", farge: C.muted }
-    : { tekst: "Godt posisjonert", farge: C.green };
-
-  return (
-    <div style={{...S.card,marginTop:16,background:`${C.navy}06`,border:`1.5px solid ${C.navy}20`}}>
-      <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
-        <div style={S.tag}>EU-direktivet</div>
-        <span style={{fontSize:"0.62rem",color:C.muted,background:C.section,borderRadius:100,padding:"2px 8px",fontWeight:500}}>Norsk innføring ikke vedtatt</span>
-      </div>
-      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:6}}>
-        Hvor står boligen din mot EPBD 2024?
-      </div>
-      <div style={{fontSize:"0.78rem",color:C.muted,lineHeight:1.55,marginBottom:14}}>
-        EUs bygningsenergidirektiv (EPBD 2024/1275) krever at snittforbruket i boligmassen
-        reduseres med 16 % innen 2030 og 20–22 % innen 2035 – og minst 55 % av kuttet skal
-        tas i de dårligste byggene. Direktivet stiller ikke individuelle merkekrav til boliger,
-        men boliger med merke F/G vil mest sannsynlig bli prioritert for fremtidige krav og
-        støtteordninger. Hvordan Norge innfører dette, er ikke endelig avklart.
-      </div>
-
-      <div style={{display:"grid",gridTemplateColumns:"auto 1fr auto",gap:12,alignItems:"center",padding:"10px 0"}}>
-        <div style={{
-          width:34,height:34,borderRadius:9,
-          background:(ENERGIMERKER[dagensIdx]||{}).farge||C.muted,
-          color:(ENERGIMERKER[dagensIdx]||{}).tekst||C.white,
-          display:"flex",alignItems:"center",justifyContent:"center",
-          fontSize:"1.05rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",flexShrink:0,
-        }}>{dagensMerke}</div>
-        <div style={{fontSize:"0.78rem",color:C.muted}}>Ditt estimerte merke i dag</div>
-        <div style={{
-          background:`${status.farge}15`,color:status.farge,border:`1px solid ${status.farge}40`,
-          borderRadius:100,padding:"4px 11px",fontSize:"0.72rem",fontWeight:500,whiteSpace:"nowrap",
-        }}>{status.tekst}</div>
-      </div>
-
-      {forbedrer && (
-        <div style={{
-          marginTop:10,background:`${C.green}10`,border:`1px solid ${C.green}40`,
-          borderRadius:12,padding:"12px 14px",fontSize:"0.82rem",color:C.navyDark,lineHeight:1.55,
-        }}>
-          <strong>Med valgte tiltak (nytt estimat: merke {nyttMerke}):</strong> Boligen flyttes
-          {!utsatt
-            ? " i riktig retning og står sterkere hvis kravene til boliger skjerpes"
-            : idx(nyttMerke) <= idx("E")
-            ? " ut av gruppen som mest sannsynlig prioriteres for fremtidige krav"
-            : " i riktig retning, men ligger fortsatt i den mest utsatte gruppen"}.
-        </div>
-      )}
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────
-// ENOVA-BENCHMARK (sammenligning mot offisielle attester)
-// ─────────────────────────────────────────────
-// Henter aggregert statistikk fra backend (data fra Enovas offentlige
-// energimerke-API, aggregert per byggeår-bøtte). Skjuler seg selv
-// hvis backend ikke har data ennå.
-function EnovaBenchmark({ byggeår, dittMerke }) {
-  const [data, setData] = useState(null);
-  const [feilet, setFeilet] = useState(false);
-
-  useEffect(() => {
-    if (!byggeår) return;
-    let kansellert = false;
-    fetch(`${BACKEND}/api/benchmark?byggeår=${byggeår}`)
-      .then(r => r.json())
-      .then(d => { if (!kansellert) setData(d); })
-      .catch(() => { if (!kansellert) setFeilet(true); });
-    return () => { kansellert = true; };
-  }, [byggeår]);
-
-  if (feilet || !data || !data.tilgjengelig) return null;
-
-  const idx = m => ENERGIMERKER.findIndex(e => e.merke === m);
-  const dittIdx   = idx(dittMerke);
-  const snittIdx  = idx(data.medianMerke);
-  const bedre     = dittIdx < snittIdx;
-  const likt      = dittIdx === snittIdx;
-  const verre     = dittIdx > snittIdx;
-  const snittObj  = ENERGIMERKER[snittIdx] || ENERGIMERKER[6];
-  const dittObj   = ENERGIMERKER[dittIdx]  || ENERGIMERKER[6];
-
-  // Beregn percentile-posisjon (andel boliger med merke lik eller dårligere enn ditt)
-  let andelDårligereEllerLikt = 0;
-  if (data.perMerke && data.totalt) {
-    let sum = 0;
-    for (let i = dittIdx; i < 7; i++) {
-      const m = ["A","B","C","D","E","F","G"][i];
-      sum += data.perMerke[m] || 0;
-    }
-    andelDårligereEllerLikt = Math.round((sum / data.totalt) * 100);
-  }
-
-  return (
-    <div style={{...S.card,marginTop:16,background:`${C.gold}06`,border:`1.5px solid ${C.gold}30`}}>
-      <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:6}}>
-        <div style={S.tag}>Enova-data</div>
-        <span style={{fontSize:"0.62rem",color:C.muted,background:C.section,borderRadius:100,padding:"2px 8px",fontWeight:500}}>{data.totalt.toLocaleString("no")} attester</span>
-      </div>
-      <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1.05rem",color:C.navyDark,marginBottom:10}}>
-        Hvordan ligger du an mot tilsvarende boliger?
-      </div>
-      <div style={{fontSize:"0.78rem",color:C.muted,lineHeight:1.55,marginBottom:14}}>
-        Sammenlignet med offisielt registrerte energiattester hos Enova for boliger fra <strong>{data.bøtte}</strong>.
-      </div>
-
-      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:12}}>
-        <div style={{background:C.white,borderRadius:12,padding:"12px 14px",border:`1px solid ${C.border}`,textAlign:"center"}}>
-          <div style={{fontSize:"0.66rem",color:C.muted,fontWeight:500,letterSpacing:"0.04em",textTransform:"none",marginBottom:6}}>Ditt estimat</div>
-          <div style={{width:44,height:44,borderRadius:11,background:dittObj.farge,color:dittObj.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.5rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",margin:"0 auto"}}>{dittMerke}</div>
-        </div>
-        <div style={{background:C.white,borderRadius:12,padding:"12px 14px",border:`1px solid ${C.border}`,textAlign:"center"}}>
-          <div style={{fontSize:"0.66rem",color:C.muted,fontWeight:500,letterSpacing:"0.04em",textTransform:"none",marginBottom:6}}>Typisk (Enova-snitt)</div>
-          <div style={{width:44,height:44,borderRadius:11,background:snittObj.farge,color:snittObj.tekst,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"1.5rem",fontWeight:500,fontFamily:"'Fraunces',Georgia,serif",margin:"0 auto"}}>{data.medianMerke}</div>
-        </div>
-      </div>
-
-      <div style={{
-        background: bedre ? `${C.green}10` : likt ? `${C.section}` : `${C.gold}10`,
-        border:     bedre ? `1px solid ${C.green}40` : likt ? `1px solid ${C.border}` : `1px solid ${C.gold}40`,
-        borderRadius:12,padding:"12px 14px",
-        fontSize:"0.82rem",color:C.navyDark,lineHeight:1.55,
-      }}>
-        {bedre && <><strong>Bedre enn snittet.</strong> Boligen din ligger over typisk standard for boliger fra {data.bøtte}.</>}
-        {likt  && <><strong>Som forventet.</strong> Boligen din ligger på snittet for boliger fra {data.bøtte}.</>}
-        {verre && <><strong>Under snittet.</strong> {andelDårligereEllerLikt}% av boliger fra {data.bøtte} har merke {dittMerke} eller dårligere - de anbefalte tiltakene løfter deg over snittet.</>}
-      </div>
-
-      {data.oppdatert && (
-        <div style={{fontSize:"0.65rem",color:C.muted,marginTop:10,textAlign:"right"}}>
-          Kilde: Enova - oppdatert {new Date(data.oppdatert).toLocaleDateString("nb-NO")}
-        </div>
-      )}
     </div>
   );
 }
@@ -1407,8 +1170,8 @@ function Forbehold({ resultat }) {
       {åpen && (
         <div style={{fontSize:"0.76rem",color:C.muted,lineHeight:1.65,marginTop:10}}>
           <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Dette er et estimat, ikke et offisielt energimerke.</strong> Offisiell energiattest registreres hos Enova – du kan lage den selv eller få hjelp av en energirådgiver. Karakter A krever i tillegg gjennomført tetthetskontroll.</p>
-          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> regnes med samme klima for hele landet og karaktergrenser som avhenger av arealet. Vi bruker Enovas skala fra 2026, der fjernvarme og ved teller mindre enn strøm. Klimasonen du valgte påvirker bare kostnadsestimatet. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
-          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Økonomien</strong> regner med strømpris {resultat.strømpris.toFixed(2).replace(".",",")} kr/kWh {resultat.norgespris ? "(Norgespris for 2027, 45 øre uten mva" : "(snittpris for området fra januar 2025 til november 2026 etter strømstøtte"}, pluss energiledd i nettleien og avgifter). Norgespris gjelder inntil 5 000 kWh i måneden, eller 1 000 kWh for hytter. Kostnadene er markedsanslag etter størrelsen på boligen, ikke tilbud. Tiltak som gjøres sammen sparer noe av den samme varmen, og det er trukket fra: to tiltak på 20 % gir 36 %, ikke 40 %. For solceller regner vi med 7 kW og at du bruker halvparten av strømmen selv.</p>
+          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Karakteren</strong> regnes med samme klima for hele landet og karaktergrenser som avhenger av arealet. Vi bruker Enovas skala fra 2026, der fjernvarme og ved teller mindre enn strøm. Klimaet og strømprisen i {resultat.klima.kommune} kommune påvirker bare kostnaden. Isolasjonsstandard, vindustype og lufttetthet er antatt ut fra byggeår der du ikke har oppgitt annet.</p>
+          <p style={{margin:"0 0 8px"}}><strong style={{color:C.navyDark}}>Økonomien</strong> regner med strømpris {resultat.strømpris.toFixed(2).replace(".",",")} kr/kWh {resultat.norgespris ? "(Norgespris for 2027, 45 øre uten mva" : `(snittpris for strømområde ${resultat.klima.område} fra januar 2025 til november 2026${resultat.bolig.id === "hytte" ? "" : " etter strømstøtte"}`}, pluss energiledd i nettleien og avgifter). Norgespris gjelder inntil 5 000 kWh i måneden, eller 1 000 kWh for hytter. Kostnadene er markedsanslag etter størrelsen på boligen, ikke tilbud. Tiltak som gjøres sammen sparer noe av den samme varmen, og det er trukket fra: to tiltak på 20 % gir 36 %, ikke 40 %. For solceller regner vi med 7 kW og at du bruker halvparten av strømmen selv.</p>
           <p style={{margin:0}}><strong style={{color:C.navyDark}}>Enova-støtte</strong> (satser per juni 2026): 25 % av kostnad opp til makssats per tiltak, maks 100 000 kr per bolig 2025–2028. Kun helårsbolig – ikke fritidsbolig. Isolering/vinduer/dører krever byggesøknad før 1. juli 1997. Du må søke og få godkjenning FØR arbeidet starter. Sjekk alltid gjeldende vilkår på enova.no.</p>
         </div>
       )}
@@ -2071,7 +1834,7 @@ function KunnskapsHub() {
               {[
                 {tag:"TEK17",farge:C.navy,tittel:"Teknisk forskrift 2017 (TEK17)",tekst:"Gjeldende byggeforskrift i Norge. Stiller krav til U-verdier (vegg ≤ 0,18, tak ≤ 0,13 W/m²K), lufttetthet (n50 ≤ 0,6/h) og primærenergibehov ≤ 120 kWh/m²/år for nye bygg. Gjelder for nybygg og større rehabiliteringsprosjekter.",lenke:"https://lovdata.no/dokument/SF/forskrift/2017-06-19-840"},
                 {tag:"EPBD 2024",farge:"#6d28d9",tittel:"EU-direktiv 2024/1275 (EPBD recast)",tekst:"EUs reviderte bygningsenergidirektiv. For boliger: snittforbruket i hele boligmassen skal ned 16 % innen 2030 og 20–22 % innen 2035, og minst 55 % av kuttet skal komme fra de 43 % dårligste byggene. Merk: kravene om minimum merke E (2030) / D (2033) gjelder YRKESBYGG, ikke boliger. Norsk innføring er ikke endelig vedtatt (EØS-prosess).",lenke:"https://eur-lex.europa.eu/legal-content/EN/TXT/?uri=CELEX%3A32024L1275"},
-                {tag:"Energimerkeforskriften",farge:C.green,tittel:"Energimerkeforskriften (FOR-2009-12-18-1665)",tekst:"Norsk forskrift som pålegger selgere og utleiere å fremlegge gyldig energiattest. Offisielt merke utstedes av godkjent energirådgiver via NVEs/Enovas portal og er gyldig i 10 år. Manglende energiattest ved salg kan gi kjøper krav på prisavslag.",lenke:"https://lovdata.no/dokument/SF/forskrift/2009-12-18-1665"},
+                {tag:"Energimerkeforskriften",farge:C.green,tittel:"Energimerkeforskriften (FOR-2009-12-18-1665)",tekst:"Norsk forskrift som pålegger selgere og utleiere å fremlegge gyldig energiattest. Du kan lage attesten selv hos Enova eller få hjelp av en energirådgiver. Den er gyldig i 10 år. Manglende energiattest ved salg kan gi kjøper krav på prisavslag.",lenke:"https://lovdata.no/dokument/SF/forskrift/2009-12-18-1665"},
                 {tag:"NS-EN ISO 52000",farge:C.gold,tittel:"NS-EN ISO 52000 – Energiytelse i bygninger",tekst:"Europeisk standard som definerer beregningsmetodikk for levert energi, primærenergi og energimerking av bygninger. BoligEffekt bruker en forenklet beregning basert på denne standarden kombinert med norske TEK-historikkdata og klimakorreksjoner.",lenke:"https://www.standard.no"},
               ].map(x=>(
                 <div key={x.tag} style={{border:`1px solid ${C.border}`,borderRadius:12,padding:"14px 16px",borderLeft:`4px solid ${x.farge}`}}>
@@ -2292,11 +2055,21 @@ function ChatbotInnhold() {
 const MODAL_INNHOLD = {
   personvern: {
     tittel: "Personvernerklæring",
-    tekst: "BoligEffekt behandler kun informasjonen du oppgir i kalkulatoren for å beregne energimerke og gi anbefalinger. Vi lagrer ikke personopplysninger uten ditt samtykke. Ved kjøp av rapport lagres e-postadressen din for å sende rapporten. Betaling håndteres av Stripe og vi har ikke tilgang til kortinformasjon. Kontakt: kontakt@boligeffekt.no. BoligEffekt er et privat prosjekt, ikke et registrert firma.",
+    tekst: `BoligEffekt er et privat prosjekt, ikke et registrert firma. Spørsmål om personvern sendes til kontakt@boligeffekt.no.
+
+Når du bruker kalkulatoren: Svarene dine regnes ut i nettleseren din. Vi spør om postnummer for å finne strømpris og klima, og ikke om adressen.
+
+Når du ber om rapporten: E-postadressen og svarene sendes til serveren vår, som lager rapporten og sender den på e-post. Vi lagrer dem ikke i databasen vår, men e-posttjenesten vi bruker (Resend) har en logg over sendte e-poster.
+
+Når du ber om tilbud: Vi lagrer navn, telefonnummer, postnummer, energimerke, tiltakene i planen og når du vil gjøre dem. Vi deler dette med en leverandør bare fordi du har krysset av for det. Du kan når som helst trekke samtykket og be oss om innsyn eller sletting.
+
+Når du sender tilbakemelding: Vi får svaret, kommentaren og energimerket på e-post, uten navn.
+
+Besøk på siden telles med Vercel Analytics, som ikke bruker informasjonskapsler.`,
   },
   vilkår: {
     tittel: "Vilkår for bruk",
-    tekst: "BoligEffekts energianalyse er et estimeringsverktøy basert på NS-EN ISO 52000 og TEK-historikk. Resultatene er veiledende og ikke et offisielt energimerke. Offisiell energiattest lages hos Enova – av boligeieren selv eller med hjelp fra en energirådgiver. BoligEffekt er ikke ansvarlig for beslutninger tatt på bakgrunn av estimatene. Kjøp av rapport gir engangstilgang. Ingen refusjon etter at rapporten er generert og sendt.",
+    tekst: "BoligEffekts energianalyse er et estimeringsverktøy basert på NS-EN ISO 52000 og TEK-historikk. Resultatene er veiledende og ikke et offisielt energimerke. Offisiell energiattest lages hos Enova – av boligeieren selv eller med hjelp fra en energirådgiver. BoligEffekt er ikke ansvarlig for beslutninger tatt på bakgrunn av estimatene. Kostnader og besparelser er anslag, ikke tilbud.",
   },
   ki: {
     tittel: "Bruk av kunstig intelligens",
@@ -2309,7 +2082,6 @@ export default function App() {
   const [steg, setSteg]             = useState(0);
   const [svar, setSvar]             = useState({});
   const [oppvarmingValg, setOppvarmingValg] = useState([]); // [{kilde, andel}]
-  const [avForm, setAvForm]         = useState({ areal:"", byggeår:"", boligtype:"enebolig", klimasone:"3", oppvarming:"direkte_el", vinduer_type:"dobbel", isolering_nivå:"normal", antall_etasjer:2, vannbåren:"vet_ikke", adresse:"" });
   const [resultat, setResultat]     = useState(null);
   const [input, setInput]           = useState(null);
   const [betalt, setBetalt]         = useState(false);
@@ -2356,7 +2128,7 @@ export default function App() {
   }
 
   function tilInput(sv) {
-    return { areal: sv.areal||100, byggeår: sv.byggeår||1978, boligtype: sv.boligtype||"enebolig", klimasone: sv.klimasone||"3", oppvarming: sv.oppvarming||"direkte_el", vannbåren: sv.vannbåren||"vet_ikke", vinduer_type: sv.vinduer_type||"dobbel", isolering_nivå:"normal", antall_etasjer:2, adresse: (sv.adresse||"").trim() };
+    return { areal: sv.areal||100, byggeår: sv.byggeår||1978, boligtype: sv.boligtype||"enebolig", postnummer: sv.postnummer, oppvarming: sv.oppvarming||"direkte_el", vannbåren: sv.vannbåren||"vet_ikke", vinduer_type: sv.vinduer_type||"dobbel", isolering_nivå:"normal", antall_etasjer:2 };
   }
 
   function velg(verdi) {
@@ -2406,53 +2178,6 @@ export default function App() {
     }
     return <><Betalingsmur resultat={resultat} input={input} onBetalt={(e) => { setEpost(e); setBetalt(true); }} onNullstill={nullstill}/><Chatbot/></>;
   }
-
-  // Avansert skjema
-  if (skjerm === "avansert") return (
-    <>
-      <div style={S.app}>
-        <Header onBack={nullstill} onHome={nullstill}/>
-        <div style={S.wrap}>
-          <div style={{textAlign:"center",marginBottom:24}}>
-            <div style={S.tag}>Avansert analyse</div>
-            <h1 style={S.h1}>Fyll inn boligdata</h1>
-          </div>
-          <div style={S.card}>
-            {[{lbl:"Bruksareal BRA (m²)",key:"areal",type:"number",ph:"f.eks. 120"},{lbl:"Byggeår",key:"byggeår",type:"number",ph:"f.eks. 1978"}].map(f=>(
-              <div key={f.key} style={{marginBottom:16}}>
-                <label style={S.lbl}>{f.lbl}</label>
-                <input style={S.inp} type={f.type} placeholder={f.ph} value={avForm[f.key]} onChange={e=>setAvForm({...avForm,[f.key]:e.target.value})}/>
-              </div>
-            ))}
-            {[
-              {lbl:"Boligtype",key:"boligtype",valg:BOLIGTYPER.map(b=>[b.id,b.label])},
-              {lbl:"Klimasone",key:"klimasone",valg:KLIMASONER.map(k=>[k.id,k.label])},
-              {lbl:"Oppvarming",key:"oppvarming",valg:Object.entries(OPPVARMING_DATA).map(([k,v])=>[k,v.label])},
-              {lbl:"Vannbåren varme",key:"vannbåren",valg:[["ja","Ja"],["nei","Nei"],["vet_ikke","Vet ikke"]]},
-              {lbl:"Vinduer",key:"vinduer_type",valg:[["enkelt","Enkeltglass / eldre"],["dobbel","2-lags isolerglass"],["trippel","3-lags / nye"]]},
-              {lbl:"Isoleringsnivå",key:"isolering_nivå",valg:[["dårlig","Dårlig – kald og trekkfull"],["normal","Normal"],["oppgradert","Godt isolert"]]},
-              {lbl:"Antall etasjer",key:"antall_etasjer",valg:[["1","1 etasje"],["2","2 etasjer"],["3","3+ etasjer"]]},
-            ].map(f=>(
-              <div key={f.key} style={{marginBottom:16}}>
-                <label style={S.lbl}>{f.lbl}</label>
-                <select style={S.sel} value={avForm[f.key]} onChange={e=>setAvForm({...avForm,[f.key]:e.target.value})}>
-                  {f.valg.map(([v,l])=><option key={v} value={v}>{l}</option>)}
-                </select>
-              </div>
-            ))}
-            <div style={{marginBottom:16}}>
-              <label style={S.lbl}>Boligens adresse <span style={{color:C.muted,fontWeight:400}}>(valgfritt – vises kun på rapporten)</span></label>
-              <input style={S.inp} type="text" placeholder="f.eks. Storgata 1, 0001 Oslo" value={avForm.adresse} onChange={e=>setAvForm({...avForm,adresse:e.target.value})}/>
-            </div>
-            <button className="be-btn-p" style={S.btnP} onClick={()=>lagOgVis({areal:Number(avForm.areal)||120,byggeår:Number(avForm.byggeår)||1978,boligtype:avForm.boligtype,klimasone:avForm.klimasone,oppvarming:avForm.oppvarming,vannbåren:avForm.vannbåren,vinduer_type:avForm.vinduer_type,isolering_nivå:avForm.isolering_nivå,antall_etasjer:Number(avForm.antall_etasjer)||2,adresse:(avForm.adresse||"").trim()})}>
-              Beregn energimerke →
-            </button>
-          </div>
-        </div>
-      </div>
-      <Chatbot/>
-    </>
-  );
 
   // Enkel steg-for-steg
   if (skjerm === "enkel") {
@@ -2589,20 +2314,15 @@ export default function App() {
       );
     }
 
-    // Tekstfelt-steg (f.eks. adresse)
-    if (s.tekstfelt) {
-      const adresseVerdi = svar[s.id] || "";
-      const ferdig = (verdi) => {
-        const nyttSvar = { ...svar, [s.id]: verdi };
-        setSvar(nyttSvar);
-        if (steg < STEG.length - 1) setSteg(steg + 1);
-        else lagOgVis(tilInput(nyttSvar));
-      };
+    if (s.id === "postnummer") {
+      const nummer = svar.postnummer || "";
+      const sted = finnSted(nummer);
+      const ukjent = nummer.length === 4 && !sted;
       return (
         <>
           <div style={S.app}>
-            <Header onBack={()=>steg===0?nullstill():setSteg(steg-1)} onHome={nullstill}/>
-            <div style={S.wrap}>
+            <Header onBack={()=>setSteg(steg-1)} onHome={nullstill}/>
+            <form style={S.wrap} onSubmit={e=>{ e.preventDefault(); if (sted) velg(nummer); }}>
               <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:5,marginBottom:32}}>
                 {STEG.map((_,i)=>(
                   <div key={i} style={{height:5,borderRadius:100,transition:"all .45s cubic-bezier(.4,0,.2,1)",background:i<steg?C.green:i===steg?C.navy:"rgba(27,58,92,0.14)",width:i===steg?28:8}}/>
@@ -2615,25 +2335,19 @@ export default function App() {
                   <p style={S.sub}>{s.hint}</p>
                 </div>
                 <div style={S.card}>
-                  <label style={S.lbl}>Adresse</label>
-                  <input
-                    style={S.inp}
-                    type="text"
-                    placeholder="f.eks. Storgata 1, 0001 Oslo"
-                    value={adresseVerdi}
-                    onChange={e=>setSvar({...svar,[s.id]:e.target.value})}
-                    onKeyDown={e=>e.key==="Enter"&&ferdig(adresseVerdi)}
-                  />
+                  <label style={S.lbl} htmlFor="postnummer">Postnummer</label>
+                  <input id="postnummer" style={{...S.inp,fontSize:"1.3rem",letterSpacing:"0.08em"}} type="text" inputMode="numeric"
+                    autoComplete="postal-code" maxLength={4} placeholder="0000" value={nummer}
+                    aria-describedby="postnummer-svar" aria-invalid={ukjent}
+                    onChange={e=>setSvar({...svar,postnummer:e.target.value.replace(/\D/g,"")})}/>
+                  <div id="postnummer-svar" role="status" style={{fontSize:"0.88rem",lineHeight:1.5,marginTop:10,minHeight:"1.5em",color:ukjent?"#B42318":C.navyDark}}>
+                    {sted && <>Kommune: <strong style={{fontWeight:500}}>{sted.kommune}</strong></>}
+                    {ukjent && "Vi finner ikke dette postnummeret. Sjekk tallene, eller bruk et i nærheten. Svalbard er ikke med."}
+                  </div>
                 </div>
               </div>
-              <button
-                className="be-btn-p"
-                style={{...S.btnP,marginTop:16}}
-                onClick={()=>ferdig(adresseVerdi)}
-              >
-                {adresseVerdi.trim() ? "Generer rapport →" : "Hopp over og generer rapport →"}
-              </button>
-            </div>
+              <button type="submit" className="be-btn-p" style={{...S.btnP,marginTop:16,opacity:sted?1:0.5}} disabled={!sted}>Neste →</button>
+            </form>
           </div>
           <Chatbot/>
         </>
@@ -2723,7 +2437,7 @@ export default function App() {
                 <span style={{fontSize:"0.7rem",fontWeight:500,letterSpacing:"0",color:C.green,textTransform:"none"}}>Slik fungerer det</span>
               </div>
               <h2 style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"clamp(1.2rem,3.5vw,1.55rem)",color:C.navyDark,margin:"0 0 10px"}}>Fra bolig til handlingsplan</h2>
-              <p style={{fontSize:"0.84rem",color:C.muted,margin:"0 auto",maxWidth:360,lineHeight:1.6}}>Tre enkle steg — resultater basert på norske standarder og Enova-satser for 2025.</p>
+              <p style={{fontSize:"0.84rem",color:C.muted,margin:"0 auto",maxWidth:360,lineHeight:1.6}}>Tre enkle steg — resultater basert på norske standarder og Enovas satser.</p>
             </div>
 
             <div className="be-grid-3" style={{gap:14}}>
@@ -2749,8 +2463,8 @@ export default function App() {
                     <path d="M53.5 17c0-2 1.5-2 1.5-4s-1.5-2-1.5-4" stroke={C.muted} strokeWidth="1.2" strokeLinecap="round" fill="none" opacity="0.4"/>
                   </svg>
                 </div>
-                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>7 korte spørsmål om boligen</div>
-                <div style={{fontSize:"0.8rem",color:C.muted,lineHeight:1.65}}>Boligtype, byggeår, areal og oppvarming. Tar under 2 minutter — ingen fagkunnskap nødvendig.</div>
+                <div style={{fontFamily:"'Fraunces',Georgia,serif",fontWeight:500,fontSize:"1rem",color:C.navyDark,marginBottom:7}}>{STEG.length} korte spørsmål om boligen</div>
+                <div style={{fontSize:"0.8rem",color:C.muted,lineHeight:1.65}}>Boligtype, byggeår, areal, postnummer, oppvarming og vinduer. Tar under 2 minutter — ingen fagkunnskap nødvendig.</div>
               </div>
 
               {/* Steg 2 */}
@@ -2831,7 +2545,7 @@ export default function App() {
               <button onClick={()=>setModal(null)} style={{background:"rgba(255,255,255,0.15)",border:"none",color:C.white,borderRadius:8,width:32,height:32,cursor:"pointer",fontSize:"1.2rem",display:"flex",alignItems:"center",justifyContent:"center"}}>×</button>
             </div>
             <div style={{padding:32,overflowY:"auto"}}>
-              <p style={{fontSize:"0.87rem",color:C.navyDark,lineHeight:1.75,margin:0}}>{MODAL_INNHOLD[modal].tekst}</p>
+              <p style={{fontSize:"0.87rem",color:C.navyDark,lineHeight:1.75,margin:0,whiteSpace:"pre-line"}}>{MODAL_INNHOLD[modal].tekst}</p>
             </div>
           </div>
         </div>

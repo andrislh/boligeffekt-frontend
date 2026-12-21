@@ -1,13 +1,14 @@
 // @vercel/analytics leveres som ESM og kan ikke lastes av Jest i CRA – den trengs ikke i testene.
 jest.mock("@vercel/analytics", () => ({ track: jest.fn() }));
 
-import { analyser, beregnEnergi, beregnTiltak, karakterFor, planSteg, strømprisFor, varmepumpeEffekt, velgAlleIder } from "./App";
+import { analyser, beregnEnergi, beregnTiltak, karakterFor, planSteg, planSum, strømprisFor, varmepumpeEffekt, velgAlleIder } from "./App";
+import { finnSted } from "./postnummer";
 
 // Referanseboliger. Disse testene låser dagens modell, slik at en endring i
 // beregningen må gjøres bevisst (oppdater forventningen og skriv hvorfor).
 function bolig(overstyr = {}) {
   return {
-    areal: 150, byggeår: 1978, boligtype: "enebolig", klimasone: "3",
+    areal: 150, byggeår: 1978, boligtype: "enebolig", postnummer: "0150",
     oppvarming: "direkte_el", vinduer_type: "dobbel", isolering_nivå: "normal",
     antall_etasjer: 2, ...overstyr,
   };
@@ -29,9 +30,9 @@ describe("energimerke", () => {
     expect(analyse(bolig(overstyr)).r.merke.merke).toBe(merke);
   });
 
-  test("klimasone påvirker forbruk, ikke karakter", () => {
-    const sør = analyse(bolig({ klimasone: "1" })).r;
-    const nord = analyse(bolig({ klimasone: "5" })).r;
+  test("stedet påvirker forbruk, ikke karakter", () => {
+    const sør = analyse(bolig({ postnummer: "4006" })).r;
+    const nord = analyse(bolig({ postnummer: "9020" })).r;
     expect(sør.merke.merke).toBe(nord.merke.merke);
     expect(nord.totalKwh).toBeGreaterThan(sør.totalKwh);
     // Kostnaden følger også strømprisen i området, og den er mye lavere i nord
@@ -179,10 +180,16 @@ describe("kroner", () => {
 
   test("Norgespris gir lavere besparelse i sør, og ikke i Nord-Norge", () => {
     // 45 øre + 25 % mva + 36 øre nettleie = 92 øre. Nord: 45 + 27 = 72 øre uten mva.
-    expect(strømprisFor("3", true)).toBeCloseTo(0.92, 2);
-    expect(strømprisFor("5", true)).toBeCloseTo(0.72, 2);
-    expect(strømprisFor("3")).toBeCloseTo(1.30, 2);
-    expect(strømprisFor("5")).toBeCloseTo(0.50, 2);
+    const pris = (nr, ...valg) => strømprisFor(finnSted(nr), ...valg);
+    expect(pris("0150", true)).toBeCloseTo(0.92, 2);
+    expect(pris("9020", true)).toBeCloseTo(0.72, 2);
+    expect(pris("0150")).toBeCloseTo(1.30, 2);
+    expect(pris("9020")).toBeCloseTo(0.50, 2);
+    // Alta er i tiltakssonen og slipper elavgift. Lierne er i NO4, men betaler mva.
+    expect(pris("9510")).toBeCloseTo(0.43, 2);
+    expect(pris("7882")).toBeCloseTo(0.65, 2);
+    // Hytter får ikke strømstøtte
+    expect(pris("0150", false, true)).toBeCloseTo(1.57, 2);
     const finn = inp => analyse(inp).tiltak.find(t => t.id === "varmepumpe_ll").besparelse_kr;
     expect(finn(bolig({ norgespris: true }))).toBeLessThan(finn(bolig()));
   });
@@ -206,8 +213,8 @@ describe("tiltak som passer boligen", () => {
   });
 
   test.each(["nei", "vet_ikke", undefined])("uten vannbåren varme (%s) anbefales aldri bergvarme eller luft/vann", vannbåren => {
-    for (const areal of [65, 150, 300]) for (const byggeår of [1940, 1978, 2002, 2020]) for (const klimasone of ["1", "3", "5"]) {
-      const { tiltak } = analyse(bolig({ vannbåren, areal, byggeår, klimasone }));
+    for (const areal of [65, 150, 300]) for (const byggeår of [1940, 1978, 2002, 2020]) for (const postnummer of ["4006", "0150", "9020"]) {
+      const { tiltak } = analyse(bolig({ vannbåren, areal, byggeår, postnummer }));
       for (const t of tiltak.filter(t => ["bergvarme", "varmepumpe_lv"].includes(t.id))) {
         expect(t.anbefalt).toBe(false);
         expect(t.merknad).toMatch(/Krever vannbåren varme/);
@@ -223,9 +230,17 @@ describe("tiltak som passer boligen", () => {
   });
 
   test("tiltak som bruker over 25 år på å betale seg anbefales ikke", () => {
-    for (const byggeår of [1940, 1978, 2002, 2020]) for (const klimasone of ["1", "2", "3", "4", "5", "6"]) {
-      expect(analyse(bolig({ byggeår, klimasone })).tiltak.every(t => !t.anbefalt || t.tilbakebetaling <= 25)).toBe(true);
+    for (const byggeår of [1940, 1978, 2002, 2020]) for (const postnummer of ["4006", "4612", "0150", "7010", "9020", "2560"]) {
+      expect(analyse(bolig({ byggeår, postnummer })).tiltak.every(t => !t.anbefalt || t.tilbakebetaling <= 25)).toBe(true);
     }
+  });
+
+  test("alle steg i den anbefalte planen betaler seg innen 25 år, også etter stegene før", () => {
+    for (const boligtype of ["leilighet", "enebolig", "hytte"]) for (const areal of [40, 150, 300]) for (const byggeår of [1940, 1978, 2020])
+      for (const postnummer of ["0150", "9510"]) for (const oppvarming of ["direkte_el", "ved_pellets", "varmepumpe_ll"]) {
+        const a = analyser(bolig({ boligtype, areal, byggeår, postnummer, oppvarming }));
+        expect(planSteg(a, a.tiltak.filter(t => t.anbefalt)).every(t => t.tilbakebetaling <= 25)).toBe(true);
+      }
   });
 
   test("«Mulig med anbefalte tiltak» er samme merke som planen ender på", () => {
@@ -243,11 +258,53 @@ describe("tiltak som passer boligen", () => {
   });
 });
 
+describe("postnummer", () => {
+  test.each([
+    ["0150", "Oslo", "NO1"], ["4006", "Stavanger", "NO2"], ["7010", "Trondheim", "NO3"],
+    ["9020", "Tromsø", "NO4"], ["5003", "Bergen", "NO5"], ["9146", "Kåfjord", "NO4"], ["6270", "Haram", "NO3"],
+  ])("%s er %s i %s", (nr, kommune, område) => {
+    expect(finnSted(nr)).toMatchObject({ kommune, område });
+  });
+  test("ukjente postnummer og Svalbard gir null", () => {
+    for (const nr of ["0000", "9170", "12", "", undefined]) expect(finnSted(nr)).toBeNull();
+  });
+  test("alle postnummer gir gyldige tall", () => {
+    let antall = 0;
+    for (let i = 0; i < 10000; i++) {
+      const postnummer = String(i).padStart(4, "0");
+      if (!finnSted(postnummer)) continue;
+      antall++;
+      const r = beregnEnergi(bolig({ postnummer }));
+      if (!(r.strømpris > 0.4 && r.strømpris < 1.4 && r.strømkostnad > 5000 && r.strømkostnad < 60000)) throw new Error(`${postnummer}: ${r.strømpris} ${r.strømkostnad}`);
+    }
+    expect(antall).toBeGreaterThan(5000);
+  });
+  test("mva følger fylket og elavgift følger tiltakssonen", () => {
+    expect(finnSted("7882")).toMatchObject({ område: "NO4", utenMva: false, utenElavgift: false }); // Lierne
+    expect(finnSted("9020")).toMatchObject({ utenMva: true, utenElavgift: false });                  // Tromsø
+    expect(finnSted("9510")).toMatchObject({ utenMva: true, utenElavgift: true });                   // Alta
+  });
+  test("klimaet stiger fra kyst til innland", () => {
+    expect(finnSted("4006").HDD).toBeLessThan(finnSted("0150").HDD);
+    expect(finnSted("0150").HDD).toBeLessThan(finnSted("9730").HDD); // Karasjok
+  });
+});
+
+test("summen i planen er lik summen av de avrundede tallene leseren ser", () => {
+  const { r, tiltak } = analyse(bolig());
+  const plan = planSteg(r, tiltak.filter(t => t.anbefalt));
+  const s = planSum(plan);
+  expect(s.besparelse % 100).toBe(0);
+  expect(s.besparelse).toBe(plan.reduce((sum, t) => sum + Math.round(t.besparelse_kr / 100) * 100, 0));
+  expect(planSum([{ støtte_snitt: 80000 }, { støtte_snitt: 60000 }]).støtte).toBe(100000);
+});
+
 describe("brukerflyt", () => {
   const { render, screen, fireEvent, act, within } = require("@testing-library/react");
 
-  test("energimerket vises før tiltakslisten etter siste spørsmål (gratismodus)", () => {
+  test("fra første spørsmål til tilbud, uten å oppgi e-post (gratismodus)", async () => {
     jest.useFakeTimers();
+    window.scrollTo = jest.fn(); // finnes ikke i jsdom
     process.env.REACT_APP_FREE_MODE = "true";
     let GratisApp;
     // Last App på nytt med FREE_MODE på, men del samme React-instans som testbiblioteket.
@@ -260,31 +317,67 @@ describe("brukerflyt", () => {
     });
     delete process.env.REACT_APP_FREE_MODE;
     render(<GratisApp />);
-    const klikk = tekst => { fireEvent.click(screen.getByText(tekst, { exact: false })); act(() => { jest.advanceTimersByTime(400); }); };
+    const vent = () => act(() => { jest.advanceTimersByTime(400); });
+    const klikk = tekst => { fireEvent.click(screen.getByText(tekst, { exact: false })); vent(); };
+    const knapp = name => screen.getByRole("button", { name });
     // Første spørsmål står direkte på forsiden (designretning E).
-    fireEvent.click(screen.getByRole("button", { name: "Enebolig" })); act(() => { jest.advanceTimersByTime(400); });
+    fireEvent.click(knapp("Enebolig")); vent();
     klikk("1970–1986");
     klikk("120–180 m²");
-    klikk("Oslo / Innlandet");
+    // Postnummer: ukjent nummer gir forklaring og stopper, gyldig nummer viser kommunen
+    const felt = screen.getByLabelText("Postnummer");
+    fireEvent.change(felt, { target: { value: "0000" } });
+    expect(screen.getByText(/Vi finner ikke dette postnummeret/)).toBeInTheDocument();
+    expect(knapp(/Neste/)).toBeDisabled();
+    fireEvent.change(felt, { target: { value: "0150" } });
+    expect(screen.getByText("Oslo")).toBeInTheDocument();
+    fireEvent.click(knapp(/Neste/)); vent();
     klikk("Panelovner");
     expect(screen.getByText("Har du vannbåren varme?")).toBeInTheDocument();
     klikk("Vet ikke");
     klikk("Bekreft valg");
     klikk("2-lags isolerglass");
-    klikk("Hopp over og generer rapport");
+
     expect(screen.getByRole("heading", { name: /Merke [A-G]/ })).toBeInTheDocument();
-    expect(screen.getByText(/Se tiltakene som lønner seg/)).toBeInTheDocument();
-    expect(screen.queryByText("Juster tiltakene i planen")).toBeNull();
+    expect(screen.queryByText("Endre planen")).toBeNull();
     // Norgespris regner alt på nytt uten å forlate resultatet
     expect(screen.getByText(/Vi regner med 1,30 kr per kWh/)).toBeInTheDocument();
     const norgespris = screen.getByRole("group", { name: "Har du Norgespris på strøm?" });
     fireEvent.click(within(norgespris).getByRole("button", { name: "Ja" }));
     expect(screen.getByText(/Vi regner med 0,92 kr per kWh/)).toBeInTheDocument();
-    expect(screen.queryByText(/Ville du betalt/)).toBeNull();
+
+    klikk("Se planen din");
+    expect(screen.getByRole("heading", { name: /Din plan / })).toBeInTheDocument();
     expect(screen.getByText("Var dette nyttig for deg?")).toBeInTheDocument();
-    klikk("Se tiltakene som lønner seg");
-    expect(screen.getByRole("heading", { name: /Din plan fra [A-G] til [A-G]/ })).toBeInTheDocument();
-    expect(screen.getByText("Juster tiltakene i planen")).toBeInTheDocument();
+    // Alle tiltakene ligger bak «Endre planen»
+    expect(screen.queryByRole("checkbox", { name: "Vindusutskifting (3-lags)" })).toBeNull();
+    klikk("Endre planen");
+    expect(screen.getByRole("checkbox", { name: "Vindusutskifting (3-lags)" })).not.toBeChecked();
+
+    // Tilbud kan bestilles uten e-post, og bare med samtykke
+    global.fetch = jest.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) }));
+    fireEvent.click(knapp("Få tilbud"));
+    fireEvent.change(screen.getByLabelText("Navn"), { target: { value: "Test" } });
+    fireEvent.change(screen.getByLabelText("Telefonnummer"), { target: { value: "40000000" } });
+    fireEvent.click(knapp("Be om tilbud"));
+    expect(global.fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("checkbox", { name: /BoligEffekt kan dele/ }));
+    await act(async () => { fireEvent.click(knapp("Be om tilbud")); });
+    const sendt = JSON.parse(global.fetch.mock.calls[0][1].body);
+    expect(sendt).toMatchObject({ region: "0150 Oslo", samtykke: true, telefon: "40000000" });
+    expect(sendt.epost).toBeUndefined();
+    expect(screen.getByText(/vi har fått forespørselen/)).toBeInTheDocument();
+
+    // Rapporten sendes til e-post, med tiltakene i planen
+    fireEvent.click(knapp("Send meg rapporten"));
+    fireEvent.change(screen.getByLabelText("E-postadresse"), { target: { value: "test@example.com" } });
+    await act(async () => { fireEvent.click(knapp("Send rapporten")); });
+    expect(global.fetch.mock.calls[1][0]).toMatch(/send-rapport/);
+    expect(screen.getByText("Rapporten er sendt")).toBeInTheDocument();
+    // Endres planen, kan en ny rapport sendes
+    fireEvent.click(screen.getByRole("checkbox", { name: "Vindusutskifting (3-lags)" }));
+    expect(knapp("Send rapporten")).toBeInTheDocument();
+    delete global.fetch;
     jest.useRealTimers();
   });
 });
